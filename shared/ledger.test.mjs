@@ -1,0 +1,331 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildExternalProject,
+  buildPersonalObligation,
+  buildPersonalObligationCancel,
+  buildPersonalRepayment,
+  buildPersonalRepaymentReversal,
+  buildProjectEntry,
+  buildProjectEntryReversal,
+  personalLedgerSummary,
+  personalObligationState,
+  projectState,
+  txMinor,
+} from "./ledger.js";
+import { normalize, validateRecord } from "./schema.js";
+import { generalOverview } from "./business.js";
+import { resolvePeriod } from "./periods.js";
+
+test("minor-unit personal money helpers avoid float drift and stay sync-compatible", () => {
+  assert.equal(txMinor({ amount: 19.99 }), 1999);
+  assert.equal(txMinor({ amount: 19.99, amountMinor: 2000 }), 2000);
+
+  const norm = normalize("transactions", {
+    id: "tx-12345678",
+    type: "expense",
+    amount: 1250.55,
+    date: "2026-11-18T10:00:00.000Z",
+    updatedAt: Date.now(),
+  });
+  assert.equal(norm.amountMinor, 125055);
+  assert.equal(norm.amount, 1250.55);
+});
+
+test("personal borrowing & lending enforce due dates, partial repayments, reversals & cancel rules", () => {
+  const now = new Date("2026-11-20T12:00:00.000Z");
+
+  // Wednesday transaction with Monday due date -> rejected
+  const badDue = buildPersonalObligation({
+    kind: "lent",
+    counterparty: "Tunde",
+    principalMinor: 5_000_000,
+    issuedDate: "2026-11-18T09:00:00.000Z",
+    dueDate: "2026-11-16T09:00:00.000Z",
+  });
+  assert.equal(badDue.ok, false);
+
+  // Same-day due date -> accepted
+  const sameDay = buildPersonalObligation({
+    kind: "lent",
+    counterparty: "Tunde",
+    principalMinor: 5_000_000,
+    issuedDate: "2026-11-18T09:00:00.000Z",
+    dueDate: "2026-11-18T09:00:00.000Z",
+  });
+  assert.equal(sameDay.ok, true);
+
+  // Historical loan borrowed with future due date relative to loan date (now overdue as of Nov 20)
+  const borrowedRes = buildPersonalObligation({
+    kind: "borrowed",
+    counterparty: "Chidi",
+    principalMinor: 3_000_000,
+    issuedDate: "2026-11-10T09:00:00.000Z",
+    dueDate: "2026-11-15T09:00:00.000Z",
+  });
+  assert.equal(borrowedRes.ok, true);
+  const ob = borrowedRes.records[0].record;
+
+  // Over-repayment blocked
+  const over = buildPersonalRepayment(
+    { obligationId: ob.id, amountMinor: 3_500_000 },
+    { obligations: [ob], repayments: [], now }
+  );
+  assert.equal(over.ok, false);
+
+  // Partial repayment ₦10,000 leaves ₦20,000 overdue liability
+  const rep1Res = buildPersonalRepayment(
+    { obligationId: ob.id, amountMinor: 1_000_000, date: "2026-11-19T10:00:00.000Z" },
+    { obligations: [ob], repayments: [], now }
+  );
+  assert.equal(rep1Res.ok, true);
+  const rep1 = rep1Res.records[0].record;
+
+  const st1 = personalObligationState(ob, [rep1], now);
+  assert.equal(st1.repaidMinor, 1_000_000);
+  assert.equal(st1.outstandingMinor, 2_000_000);
+  assert.equal(st1.status, "overdue");
+
+  // Cannot cancel obligation while repayments exist
+  const cancelBlocked = buildPersonalObligationCancel(ob.id, "Mistake", {
+    obligations: [ob],
+    repayments: [rep1],
+    now,
+  });
+  assert.equal(cancelBlocked.ok, false);
+
+  // Reverse repayment, then cancel succeeds
+  const revRes = buildPersonalRepaymentReversal(rep1.id, { repayments: [rep1], now });
+  assert.equal(revRes.ok, true);
+  const rev = revRes.records[0].record;
+  const stAfterRev = personalObligationState(ob, [rep1, rev], now);
+  assert.equal(stAfterRev.repaidMinor, 0);
+  assert.equal(stAfterRev.outstandingMinor, 3_000_000);
+
+  const cancelOk = buildPersonalObligationCancel(ob.id, "Duplicate entry", {
+    obligations: [ob],
+    repayments: [rep1, rev],
+    now,
+  });
+  assert.equal(cancelOk.ok, true);
+});
+
+test("external project reimbursements and third-party held funds maintain strict accounting separation", () => {
+  const now = new Date("2026-11-20T12:00:00.000Z");
+
+  const projRes = buildExternalProject({
+    name: "Abuja Field Logistics",
+    sponsor: "Apex NGO",
+    kind: "reimbursable_project",
+  });
+  assert.equal(projRes.ok, true);
+  const proj = projRes.records[0].record;
+
+  // Pay ₦20,000 on behalf of organisation -> creates ₦20,000 receivable, ₦0 personal expense
+  const expRes = buildProjectEntry(
+    {
+      projectId: proj.id,
+      entryKind: "expense_paid",
+      description: "Fuel & dispatch",
+      amountMinor: 2_000_000,
+      date: "2026-11-18T10:00:00.000Z",
+      dueDate: "2026-11-25T10:00:00.000Z",
+    },
+    { projects: [proj], entries: [], now }
+  );
+  assert.equal(expRes.ok, true);
+  const exp = expRes.records[0].record;
+
+  // Partial reimbursement ₦10,000 -> leaves ₦10,000 receivable, ₦0 personal income
+  const r1Res = buildProjectEntry(
+    {
+      projectId: proj.id,
+      entryKind: "reimbursement_received",
+      description: "First tranche",
+      amountMinor: 1_000_000,
+      date: "2026-11-19T10:00:00.000Z",
+    },
+    { projects: [proj], entries: [exp], now }
+  );
+  assert.equal(r1Res.ok, true);
+  const r1 = r1Res.records[0].record;
+
+  // Over-reimbursement ₦15,000 rejected (only ₦10,000 outstanding)
+  const overReimb = buildProjectEntry(
+    {
+      projectId: proj.id,
+      entryKind: "reimbursement_received",
+      description: "Excess",
+      amountMinor: 1_500_000,
+      date: "2026-11-20T10:00:00.000Z",
+    },
+    { projects: [proj], entries: [exp, r1], now }
+  );
+  assert.equal(overReimb.ok, false);
+
+  // Third-party fund: Hold ₦50,000 for sibling, disburse ₦30,000 -> ₦20,000 held balance
+  const tpRes = buildExternalProject({
+    name: "Sister's Building Escrow",
+    sponsor: "Adaeze",
+    kind: "third_party_fund",
+  });
+  const tp = tpRes.records[0].record;
+  const heldRes = buildProjectEntry(
+    {
+      projectId: tp.id,
+      entryKind: "fund_held",
+      description: "Deposit received for materials",
+      amountMinor: 5_000_000,
+      date: "2026-11-18T10:00:00.000Z",
+    },
+    { projects: [proj, tp], entries: [exp, r1], now }
+  );
+  const held = heldRes.records[0].record;
+
+  const disbRes = buildProjectEntry(
+    {
+      projectId: tp.id,
+      entryKind: "fund_disbursed",
+      description: "Cement vendor payment",
+      amountMinor: 3_000_000,
+      date: "2026-11-19T10:00:00.000Z",
+    },
+    { projects: [proj, tp], entries: [exp, r1, held], now }
+  );
+  assert.equal(disbRes.ok, true);
+  const disb = disbRes.records[0].record;
+
+  // Over-disbursement blocked
+  const overDisb = buildProjectEntry(
+    {
+      projectId: tp.id,
+      entryKind: "fund_disbursed",
+      description: "Too much",
+      amountMinor: 2_500_000,
+      date: "2026-11-20T10:00:00.000Z",
+    },
+    { projects: [proj, tp], entries: [exp, r1, held, disb], now }
+  );
+  assert.equal(overDisb.ok, false);
+
+  // Verify full ledger summary separation with ₦100k income, ₦20k personal expense, ₦30k borrowed (₦10k repaid)
+  const borRes = buildPersonalObligation({
+    kind: "borrowed",
+    counterparty: "Microbank",
+    principalMinor: 3_000_000,
+    issuedDate: "2026-11-18T09:00:00.000Z",
+    dueDate: "2026-11-30T09:00:00.000Z",
+  });
+  const bor = borRes.records[0].record;
+  const borRep = buildPersonalRepayment(
+    { obligationId: bor.id, amountMinor: 1_000_000, date: "2026-11-19T12:00:00.000Z" },
+    { obligations: [bor], repayments: [], now }
+  ).records[0].record;
+
+  const summary = personalLedgerSummary({
+    transactions: [
+      { id: "tx-1", type: "income", amount: 100000, amountMinor: 10_000_000, date: "2026-11-18T08:00:00.000Z", deleted: 0 },
+      { id: "tx-2", type: "expense", amount: 20000, amountMinor: 2_000_000, date: "2026-11-18T09:00:00.000Z", deleted: 0 },
+    ],
+    personalObligations: [bor],
+    personalRepayments: [borRep],
+    externalProjects: [proj, tp],
+    projectEntries: [exp, r1, held, disb],
+    transfers: [],
+    now,
+  });
+
+  // Personal income & expense remain pure (₦100k income, ₦20k ordinary expense)
+  assert.equal(summary.incomeMinor, 10_000_000);
+  assert.equal(summary.ordinaryExpenseMinor, 2_000_000);
+  assert.equal(summary.netCashFlowMinor, 8_000_000);
+  // Receivables & liabilities
+  assert.equal(summary.reimbursementReceivableMinor, 1_000_000); // ₦10k remaining
+  assert.equal(summary.borrowedOutstandingMinor, 2_000_000); // ₦20k remaining
+  assert.equal(summary.thirdPartyCashHeldMinor, 2_000_000); // ₦20k held for sister
+  // User personal cash = 100k - 20k + 30k(bor) - 10k(repay) - 20k(proj) + 10k(reimb) = ₦90,000
+  assert.equal(summary.userPersonalCashMinor, 9_000_000);
+  // Physical total cash on hand = 90k own + 20k third-party = ₦110,000
+  assert.equal(summary.totalCashOnHandMinor, 11_000_000);
+
+  // Reverse the ₦10k reimbursement -> receivable returns to ₦20k
+  const r1Rev = buildProjectEntryReversal(r1.id, { entries: [exp, r1], now }).records[0].record;
+  const stProj = projectState(proj, [exp, r1, r1Rev], now);
+  assert.equal(stProj.outstandingReimbursementMinor, 2_000_000);
+});
+
+test("backend sync schema validation rejects past due dates relative to transaction dates", () => {
+  const errBiz = validateRecord("obligations", {
+    id: "ob-12345678",
+    businessId: "biz-12345678",
+    customerId: "cust-12345678",
+    kind: "credit_sale",
+    principalMinor: 50000,
+    issuedDate: "2026-11-18T10:00:00.000Z",
+    dueDate: "2026-11-16T10:00:00.000Z",
+    updatedAt: Date.now(),
+    deleted: 0,
+  });
+  assert.match(errBiz || "", /earlier than the transaction date/i);
+
+  const errPersonal = validateRecord("personal_obligations", {
+    id: "pob-12345678",
+    kind: "lent",
+    counterparty: "Bola",
+    principalMinor: 50000,
+    issuedDate: "2026-11-18T10:00:00.000Z",
+    dueDate: "2026-11-16T10:00:00.000Z",
+    updatedAt: Date.now(),
+    deleted: 0,
+  });
+  assert.match(errPersonal || "", /earlier than the transaction date/i);
+
+  const okSameDay = validateRecord("personal_obligations", {
+    id: "pob-12345679",
+    kind: "lent",
+    counterparty: "Bola",
+    principalMinor: 50000,
+    issuedDate: "2026-11-18T10:00:00.000Z",
+    dueDate: "2026-11-18T22:00:00.000Z",
+    updatedAt: Date.now(),
+    deleted: 0,
+  });
+  assert.equal(okSameDay, null);
+});
+
+
+test("generalOverview excludes reversed personal transactions and keeps third-party funds separate", () => {
+  const now = new Date("2026-11-20T12:00:00.000Z");
+  const period = resolvePeriod("this_month", now);
+  const ov = generalOverview({
+    personalTx: [
+      { id: "tx-a", type: "income", amount: 50000, amountMinor: 5_000_000, date: "2026-11-18T08:00:00.000Z", deleted: 0 },
+      { id: "tx-b", type: "expense", amount: 15000, amountMinor: 1_500_000, date: "2026-11-18T09:00:00.000Z", deleted: 0 },
+      { id: "tx-b-rev", type: "expense", amount: 15000, amountMinor: 1_500_000, reversalOf: "tx-b", date: "2026-11-18T10:00:00.000Z", deleted: 0 },
+    ],
+    businesses: [],
+    tables: {
+      transfers: [],
+      personal_obligations: [
+        { id: "pob-1", kind: "lent", counterparty: "Amaka", principalMinor: 1_000_000, issuedDate: "2026-11-18T08:00:00.000Z", dueDate: "2026-11-25T08:00:00.000Z", deleted: 0 },
+      ],
+      personal_repayments: [],
+      external_projects: [
+        { id: "prj-1", name: "Escrow", sponsor: "Kola", kind: "third_party_fund", currency: "NGN", status: "active", deleted: 0 },
+      ],
+      project_entries: [
+        { id: "pe-1", projectId: "prj-1", entryKind: "fund_held", description: "Client deposit", amountMinor: 2_500_000, date: "2026-11-18T09:00:00.000Z", reference: "PRJ-1", deleted: 0 },
+      ],
+    },
+    period,
+    now,
+  });
+
+  assert.equal(ov.personal.income, 5_000_000);
+  assert.equal(ov.personal.expenses, 0);
+  assert.equal(ov.personal.lentOutstanding, 1_000_000);
+  assert.equal(ov.personal.thirdPartyHeld, 2_500_000);
+  // Own balance = ₦50,000 income - ₦10,000 lent = ₦40,000 (does NOT include ₦25,000 third-party escrow)
+  assert.equal(ov.personal.balance, 4_000_000);
+  assert.equal(ov.personal.totalCashOnHand, 6_500_000);
+});

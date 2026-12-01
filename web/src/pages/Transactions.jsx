@@ -1,0 +1,431 @@
+import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useData } from "../lib/store.jsx";
+import TransactionForm from "../components/TransactionForm.jsx";
+import TxRow from "../components/TxRow.jsx";
+import EmptyState from "../components/EmptyState.jsx";
+import Icon from "../components/Icon.jsx";
+import Select from "../components/Select.jsx";
+import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import PersonalObligationsPanel from "../components/PersonalObligationsPanel.jsx";
+import ExternalProjectsPanel from "../components/ExternalProjectsPanel.jsx";
+import PersonalAuditPanel from "../components/PersonalAuditPanel.jsx";
+import { PageSkeleton } from "../components/Skeleton.jsx";
+import { useToast } from "../components/Toast.jsx";
+
+const VALID_TABS = ["ledger", "obligations", "projects", "audit"];
+const PAGE_SIZE = 20;
+
+function toCSV(rows, categories) {
+  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const head = ["Date", "Type", "Category", "Amount", "Note", "ReversalOf"];
+  const body = rows.map((t) =>
+    [
+      new Date(t.date).toISOString().slice(0, 10),
+      t.type,
+      categories.find((c) => c.id === t.categoryId)?.name || "",
+      t.amount,
+      t.note || "",
+      t.reversalOf || "",
+    ]
+      .map(esc)
+      .join(",")
+  );
+  return [head.join(","), ...body].join("\n");
+}
+
+export default function Transactions() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const {
+    transactions,
+    allTransactions,
+    personalObligations,
+    externalProjects,
+    categories,
+    model,
+    fmt,
+    ready,
+    addTransaction,
+    updateTransaction,
+    reverseTransaction,
+    deleteTransaction,
+    restoreTransaction,
+  } = useData();
+  const toast = useToast();
+
+  const tabParam = searchParams.get("tab") || "ledger";
+  const tab = VALID_TABS.includes(tabParam) ? tabParam : "ledger";
+  const setTab = (next) => setSearchParams(next === "ledger" ? {} : { tab: next });
+
+  const [type, setType] = useState("");
+  const [cat, setCat] = useState("");
+  const [q, setQ] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [page, setPage] = useState(1);
+  const [showReversals, setShowReversals] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [reversing, setReversing] = useState(null);
+  const [reverseReason, setReverseReason] = useState("");
+  const [reverseBusy, setReverseBusy] = useState(false);
+
+  const catOf = (id) => categories.find((c) => c.id === id);
+
+  const reversedIds = useMemo(
+    () => new Set(allTransactions.filter((t) => t.reversalOf).map((t) => t.reversalOf)),
+    [allTransactions]
+  );
+
+  const sourceList = showReversals ? allTransactions : transactions;
+  const rows = useMemo(() => {
+    const ql = q.trim().toLowerCase();
+    const fromMs = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : null;
+    const toMs = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : null;
+    return sourceList.filter((t) => {
+      if (type && t.type !== type) return false;
+      if (cat && t.categoryId !== cat) return false;
+      if (fromMs != null || toMs != null) {
+        const ms = new Date(t.date).getTime();
+        if (fromMs != null && ms < fromMs) return false;
+        if (toMs != null && ms > toMs) return false;
+      }
+      if (ql) {
+        const hay = `${t.note || ""} ${catOf(t.categoryId)?.name || ""}`.toLowerCase();
+        if (!hay.includes(ql)) return false;
+      }
+      return true;
+    });
+  }, [sourceList, type, cat, q, fromDate, toDate, categories]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const startIdx = (currentPage - 1) * PAGE_SIZE;
+  const pagedRows = useMemo(() => rows.slice(startIdx, startIdx + PAGE_SIZE), [rows, startIdx]);
+
+  if (!ready) return <PageSkeleton />;
+
+  function clearAllFilters() {
+    setType("");
+    setCat("");
+    setQ("");
+    setFromDate("");
+    setToDate("");
+    setPage(1);
+  }
+
+  function exportCSV() {
+    const blob = new Blob([toCSV(rows, categories)], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `datamesolution-finance-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast.success(`Exported ${rows.length} transaction${rows.length === 1 ? "" : "s"} to CSV`);
+  }
+
+  async function handleDelete(tx) {
+    await deleteTransaction(tx.id);
+    if (editing?.id === tx.id) setEditing(null);
+    toast.info("Transaction deleted", { action: { label: "Undo", onClick: () => restoreTransaction(tx.id) } });
+  }
+
+  async function confirmReverse(e) {
+    e.preventDefault();
+    if (!reversing || reverseBusy) return;
+    setReverseBusy(true);
+    try {
+      await reverseTransaction(reversing.id, reverseReason);
+      toast.info("Reversal entry recorded (original preserved in audit trail)");
+      if (editing?.id === reversing.id) setEditing(null);
+      setReversing(null);
+      setReverseReason("");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setReverseBusy(false);
+    }
+  }
+
+  const filtered = Boolean(type || cat || q.trim() || fromDate || toDate);
+
+  return (
+    <div className="page">
+      <div className="page__header">
+        <div>
+          <p className="eyebrow">Personal &amp; External Ledger</p>
+          <h1>Activity &amp; Personal Ledger</h1>
+        </div>
+        {tab === "ledger" && (
+          <button type="button" className="btn btn--ghost" onClick={exportCSV} disabled={!rows.length}>
+            <Icon name="download" size={16} /> Export CSV ({rows.length})
+          </button>
+        )}
+      </div>
+
+      <div style={{ marginBottom: 22 }}>
+        <SegmentedTabs
+          label="Personal ledger sections"
+          value={tab}
+          onChange={setTab}
+          options={[
+            ["ledger", `Personal Ledger (${transactions.length})`],
+            ["obligations", `Borrowing & Lending (${personalObligations.length})`],
+            ["projects", `Projects & Held Funds (${externalProjects.length})`],
+            ["audit", "Audit Trail"],
+          ]}
+        />
+      </div>
+
+      {tab === "ledger" && (
+        <div className="two-col">
+          <section className="panel" id="tx-form-panel">
+            <h2>{editing ? "Edit transaction" : "Add transaction"}</h2>
+            <TransactionForm
+              key={editing?.id || "new"}
+              categories={categories}
+              model={model}
+              fmt={fmt}
+              initial={editing || undefined}
+              onSubmit={async (f) => {
+                if (editing) {
+                  await updateTransaction(editing.id, f);
+                  setEditing(null);
+                  toast.success("Transaction updated");
+                } else {
+                  await addTransaction(f);
+                  toast.success("Transaction added");
+                }
+              }}
+              onCancel={() => setEditing(null)}
+            />
+          </section>
+          <section className="panel">
+            <div className="panel__head" style={{ flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+              <h2 style={{ margin: 0 }}>History ({rows.length})</h2>
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={showReversals}
+                  onChange={(e) => {
+                    setShowReversals(e.target.checked);
+                    setPage(1);
+                  }}
+                />
+                <span>Include reversed entries</span>
+              </label>
+            </div>
+            <div className="filters">
+              <span className="filters__searchwrap">
+                <Icon name="search" size={16} />
+                <input
+                  className="filters__search"
+                  placeholder="Search notes or categories…"
+                  aria-label="Search transactions"
+                  value={q}
+                  onChange={(e) => {
+                    setQ(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </span>
+              <Select
+                value={type}
+                onChange={(e) => {
+                  setType(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter by type"
+              >
+                <option value="">All types</option>
+                <option value="income">Income</option>
+                <option value="expense">Expense</option>
+                <option value="savings">Savings</option>
+              </Select>
+              <Select
+                value={cat}
+                onChange={(e) => {
+                  setCat(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter by category"
+              >
+                <option value="">All categories</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id} data-color={c.color}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
+              <div className="filters__dates">
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="From date"
+                  title="From date"
+                  value={fromDate}
+                  onChange={(e) => {
+                    setFromDate(e.target.value);
+                    setPage(1);
+                  }}
+                />
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="To date"
+                  title="To date"
+                  value={toDate}
+                  onChange={(e) => {
+                    setToDate(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </div>
+              {filtered && (
+                <button type="button" className="btn btn--ghost btn--small filters__clear" onClick={clearAllFilters}>
+                  Clear
+                </button>
+              )}
+            </div>
+            {rows.length === 0 ? (
+              filtered ? (
+                <EmptyState
+                  icon="search"
+                  title="No transactions match"
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small"
+                      onClick={clearAllFilters}
+                    >
+                      Clear filters
+                    </button>
+                  }
+                >
+                  Try a different search, category, or date range.
+                </EmptyState>
+              ) : (
+                <EmptyState icon="transactions" title="No transactions yet">
+                  Add your first income or expense using the form.
+                </EmptyState>
+              )
+            ) : (
+              <>
+                <div className="tx-list__head" aria-hidden="true">
+                  <span />
+                  <span>Transaction</span>
+                  <span>Category</span>
+                  <span>Amount</span>
+                  <span />
+                </div>
+                <ul className="tx-list tx-list--actions">
+                  {pagedRows.map((t) => (
+                    <TxRow
+                      key={t.id}
+                      tx={t}
+                      category={catOf(t.categoryId)}
+                      fmt={fmt}
+                      isReversed={reversedIds.has(t.id)}
+                      onEdit={(tx) => {
+                        setEditing(tx);
+                        document
+                          .getElementById("tx-form-panel")
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                      }}
+                      onReverse={(tx) => {
+                        setReversing(tx);
+                        setReverseReason("");
+                      }}
+                      onDelete={handleDelete}
+                    />
+                  ))}
+                </ul>
+                {totalPages > 1 && (
+                  <nav className="pagination-bar" aria-label="Transaction pages">
+                    <span className="pagination-bar__info">
+                      Showing {startIdx + 1}–{Math.min(startIdx + PAGE_SIZE, rows.length)} of {rows.length}
+                    </span>
+                    <div className="pagination-bar__controls">
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        disabled={currentPage <= 1}
+                        onClick={() => setPage(Math.max(1, currentPage - 1))}
+                      >
+                        Previous
+                      </button>
+                      <span className="pagination-bar__page">
+                        Page {currentPage} of {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        disabled={currentPage >= totalPages}
+                        onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                      >
+                        Next
+                      </button>
+                    </div>
+                  </nav>
+                )}
+              </>
+            )}
+          </section>
+        </div>
+      )}
+
+      {tab === "obligations" && <PersonalObligationsPanel />}
+      {tab === "projects" && <ExternalProjectsPanel />}
+      {tab === "audit" && <PersonalAuditPanel />}
+
+      {reversing && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reverse posted transaction"
+          onClick={() => setReversing(null)}
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">Audit-safe correction</p>
+                <h2 style={{ margin: 0 }}>Reverse Transaction</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                aria-label="Close reversal dialog"
+                onClick={() => setReversing(null)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <p className="modal-card__lead">
+              Creates a linked reversal entry for{" "}
+              <strong>{reversing.note || reversing.type}</strong> ({fmt(reversing.amount)}) while preserving the original record in your audit history.
+            </p>
+            <form className="tx-form" onSubmit={confirmReverse}>
+              <label>
+                Reason for reversal (optional)
+                <input
+                  value={reverseReason}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  placeholder="e.g. Entered wrong amount or duplicate post"
+                  autoFocus
+                />
+              </label>
+              <div className="modal-card__foot">
+                <button type="button" className="btn btn--ghost" onClick={() => setReversing(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn--primary" disabled={reverseBusy}>
+                  {reverseBusy ? "Reversing…" : "Confirm Reversal"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

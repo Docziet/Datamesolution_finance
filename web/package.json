@@ -1,0 +1,32 @@
+{
+  "name": "datamesolution-finance-web",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "test": "node tests/ai.test.mjs && node tests/sync.test.mjs",
+    "test:e2e": "node tests/e2e.offline.mjs",
+    "test:regression": "node tests/e2e.regression.mjs",
+    "test:brand": "node tests/e2e.brand.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "react-router-dom": "^7.18.2",
+    "recharts": "^3.10.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "fake-indexeddb": "^6.2.6",
+    "oxlint": "^1.71.0",
+    "vite": "^8.1.1"
+  }
+}

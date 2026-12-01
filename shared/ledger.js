@@ -1,0 +1,597 @@
+// Deterministic personal, borrowing/lending, external project reimbursement & third-party funds ledger engine.
+// All financial sums use integer minor units (kobo / cents) — never floating-point arithmetic.
+import { diffDays, inPeriod } from "./periods.js";
+import { sumMinor } from "./money.js";
+import { newReference } from "./ops.js";
+
+const rid = () => globalThis.crypto.randomUUID();
+const isInt = Number.isSafeInteger;
+const fail = (error) => ({ ok: false, error });
+const iso = (d) => (d instanceof Date ? d : new Date(d)).toISOString();
+const live = (a) => (a || []).filter((x) => !x.deleted);
+const stamp = (o) => ({ ...o, updatedAt: Date.now(), deleted: 0 });
+
+const DAY_KEY = (d) => {
+  const x = new Date(d);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+};
+
+export function txMinor(tx) {
+  if (!tx) return 0;
+  if (Number.isSafeInteger(tx.amountMinor)) return tx.amountMinor;
+  return Math.round((Number(tx.amount) || 0) * 100);
+}
+
+export function effectiveTransactions(transactions) {
+  const all = live(transactions);
+  const reversedIds = new Set(all.filter((t) => t.reversalOf).map((t) => t.reversalOf));
+  return all.filter((t) => !t.cancelled && !t.reversalOf && !reversedIds.has(t.id));
+}
+
+export function effectivePersonalRepayments(repayments) {
+  const all = live(repayments);
+  const reversedIds = new Set(all.filter((r) => r.reversalOf).map((r) => r.reversalOf));
+  return all.filter((r) => !r.reversalOf && !reversedIds.has(r.id));
+}
+
+export function effectiveProjectEntries(entries) {
+  const all = live(entries);
+  const reversedIds = new Set(all.filter((e) => e.reversalOf).map((e) => e.reversalOf));
+  return all.filter((e) => !e.reversalOf && !reversedIds.has(e.id));
+}
+
+export const personalInterestOf = (ob) =>
+  ob.interestMethod === "flat" && ob.interestRate > 0
+    ? Math.round((ob.principalMinor * ob.interestRate) / 100)
+    : 0;
+
+export function allocatePersonalRepayments(ob, repayments) {
+  let principalLeft = ob.principalMinor;
+  let interestLeft = personalInterestOf(ob);
+  let feeLeft = ob.feeMinor || 0;
+  const rows = effectivePersonalRepayments(repayments)
+    .filter((r) => r.obligationId === ob.id)
+    .sort((a, b) => new Date(a.date) - new Date(b.date) || String(a.id).localeCompare(b.id));
+
+  return rows.map((r) => {
+    const principalPart = Math.min(r.amountMinor, principalLeft);
+    principalLeft -= principalPart;
+    const interestPart = Math.min(r.amountMinor - principalPart, interestLeft);
+    interestLeft -= interestPart;
+    const feePart = Math.min(r.amountMinor - principalPart - interestPart, feeLeft);
+    feeLeft -= feePart;
+    return {
+      repayment: r,
+      principalPart,
+      interestPart,
+      feePart,
+      unallocated: r.amountMinor - principalPart - interestPart - feePart,
+    };
+  });
+}
+
+export const PERSONAL_OBLIGATION_LABELS = {
+  upcoming: "Upcoming",
+  due_today: "Due today",
+  partially_paid: "Partially paid",
+  overdue: "Overdue",
+  paid: "Settled",
+  cancelled: "Cancelled",
+};
+
+export function personalObligationState(ob, repayments, now = new Date()) {
+  const alloc = allocatePersonalRepayments(ob, repayments);
+  const repaidMinor = sumMinor(alloc.map((a) => a.repayment));
+  const interestMinor = personalInterestOf(ob);
+  const feeMinor = ob.feeMinor || 0;
+  const totalDueMinor = ob.principalMinor + interestMinor + feeMinor;
+  const outstandingMinor = ob.cancelledAt ? 0 : Math.max(0, totalDueMinor - repaidMinor);
+  const daysToDue = diffDays(now, ob.dueDate);
+
+  let status = "upcoming";
+  if (ob.cancelledAt) status = "cancelled";
+  else if (outstandingMinor === 0) status = "paid";
+  else if (daysToDue < 0) status = "overdue";
+  else if (daysToDue === 0) status = "due_today";
+  else if (repaidMinor > 0) status = "partially_paid";
+
+  return {
+    ...ob,
+    interestMinor,
+    feeMinor,
+    totalDueMinor,
+    repaidMinor,
+    outstandingMinor,
+    principalPaidMinor: sumMinor(alloc, "principalPart"),
+    interestPaidMinor: sumMinor(alloc, "interestPart"),
+    feePaidMinor: sumMinor(alloc, "feePart"),
+    status,
+    label: PERSONAL_OBLIGATION_LABELS[status],
+    partial: repaidMinor > 0 && outstandingMinor > 0,
+    daysToDue,
+    daysOverdue: status === "overdue" ? -daysToDue : 0,
+    lastPaymentDate: alloc.length ? alloc[alloc.length - 1].repayment.date : null,
+    paymentCount: alloc.length,
+  };
+}
+
+export function buildPersonalObligation(input, { now = new Date() } = {}) {
+  if (input.kind !== "borrowed" && input.kind !== "lent") {
+    return fail("Specify whether this money was borrowed or lent.");
+  }
+  const counterparty = (input.counterparty || "").trim();
+  if (!counterparty) {
+    return fail(input.kind === "borrowed" ? "Enter the lender's name." : "Enter the borrower's name.");
+  }
+  if (counterparty.length > 160) return fail("Counterparty name is too long.");
+  if (!isInt(input.principalMinor) || input.principalMinor <= 0) {
+    return fail("Enter a principal amount above 0.");
+  }
+  const feeMinor = input.feeMinor == null ? 0 : input.feeMinor;
+  if (!isInt(feeMinor) || feeMinor < 0) {
+    return fail("Fee must be 0 or greater.");
+  }
+  const rate = Number(input.interestRate || 0);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1000) {
+    return fail("Interest rate must be between 0% and 1000%.");
+  }
+  if (input.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.email.trim())) {
+    return fail("That email address doesn't look right.");
+  }
+  if (input.phone && !/^[+\d][\d\s()-]{6,}$/.test(input.phone.trim())) {
+    return fail("That phone number doesn't look right.");
+  }
+  const issuedDate = input.issuedDate ? iso(input.issuedDate) : iso(now);
+  if (Number.isNaN(new Date(issuedDate).getTime())) return fail("Issued date isn't valid.");
+  if (!input.dueDate) return fail("Set a repayment due date.");
+  const dueDate = iso(input.dueDate);
+  if (Number.isNaN(new Date(dueDate).getTime())) return fail("Due date isn't valid.");
+  if (DAY_KEY(dueDate) < DAY_KEY(issuedDate)) {
+    return fail("The due date cannot be earlier than the transaction date. Please select the transaction date or a future date.");
+  }
+
+  return {
+    ok: true,
+    records: [
+      {
+        table: "personal_obligations",
+        record: stamp({
+          id: input.id || rid(),
+          kind: input.kind,
+          counterparty,
+          phone: (input.phone || "").trim() || null,
+          email: (input.email || "").trim() || null,
+          principalMinor: input.principalMinor,
+          interestRate: rate || null,
+          interestMethod: rate > 0 ? "flat" : "none",
+          feeMinor,
+          issuedDate,
+          dueDate,
+          notes: (input.notes || "").trim() || null,
+          cancelledAt: null,
+          cancelReason: null,
+        }),
+      },
+    ],
+  };
+}
+
+export function buildPersonalRepayment(input, { obligations, repayments, now = new Date() }) {
+  if (!isInt(input.amountMinor) || input.amountMinor <= 0) {
+    return fail("Enter a repayment amount above 0.");
+  }
+  const ob = live(obligations).find((o) => o.id === input.obligationId);
+  if (!ob) return fail("That personal loan or borrowing record doesn't exist.");
+  if (ob.cancelledAt) return fail("This record has been cancelled — no repayments can be recorded.");
+
+  const date = input.date ? iso(input.date) : iso(now);
+  if (Number.isNaN(new Date(date).getTime())) return fail("Repayment date isn't valid.");
+
+  const st = personalObligationState(ob, repayments, now);
+  if (st.outstandingMinor === 0) return fail("This balance is already fully settled.");
+  if (input.amountMinor > st.outstandingMinor) {
+    return fail(`Repayment cannot exceed the outstanding balance (${st.outstandingMinor / 100}).`);
+  }
+
+  const ref = (input.reference || "").trim() || newReference("PRP", date);
+  if (live(repayments).some((r) => r.reference === ref)) {
+    return fail(`The repayment reference ${ref} is already used.`);
+  }
+
+  return {
+    ok: true,
+    before: st,
+    afterOutstandingMinor: st.outstandingMinor - input.amountMinor,
+    records: [
+      {
+        table: "personal_repayments",
+        record: stamp({
+          id: input.id || rid(),
+          obligationId: ob.id,
+          amountMinor: input.amountMinor,
+          date,
+          channel: input.channel || null,
+          reference: ref,
+          reversalOf: null,
+          note: (input.note || "").trim() || null,
+        }),
+      },
+    ],
+  };
+}
+
+export function buildPersonalRepaymentReversal(repaymentId, { repayments, now = new Date() }, { note } = {}) {
+  const all = live(repayments);
+  const r = all.find((x) => x.id === repaymentId);
+  if (!r) return fail("That repayment doesn't exist.");
+  if (r.reversalOf) return fail("A reversal cannot itself be reversed.");
+  if (all.some((x) => x.reversalOf === r.id)) return fail("This repayment has already been reversed.");
+  return {
+    ok: true,
+    records: [
+      {
+        table: "personal_repayments",
+        record: stamp({
+          id: rid(),
+          obligationId: r.obligationId,
+          amountMinor: r.amountMinor,
+          date: iso(now),
+          channel: r.channel || null,
+          reference: newReference("PRV", now),
+          reversalOf: r.id,
+          note: (note || "").trim() || `Reversal of ${r.reference}`,
+        }),
+      },
+    ],
+  };
+}
+
+export function buildPersonalObligationCancel(obligationId, reason, { obligations, repayments, now = new Date() }) {
+  const ob = live(obligations).find((o) => o.id === obligationId);
+  if (!ob) return fail("That record doesn't exist.");
+  if (ob.cancelledAt) return fail("Already cancelled.");
+  if (!(reason || "").trim()) return fail("Give a reason for cancelling so the audit trail is preserved.");
+  if (personalObligationState(ob, repayments, now).repaidMinor > 0) {
+    return fail("Repayments have been recorded against this balance. Reverse them first before cancelling.");
+  }
+  return {
+    ok: true,
+    records: [
+      {
+        table: "personal_obligations",
+        record: {
+          ...ob,
+          cancelledAt: iso(now),
+          cancelReason: reason.trim(),
+          updatedAt: Math.max(Date.now(), (ob.updatedAt || 0) + 1),
+        },
+      },
+    ],
+  };
+}
+
+export function projectState(project, entries, now = new Date()) {
+  const active = effectiveProjectEntries(entries).filter((e) => e.projectId === project.id);
+  const expPaid = active.filter((e) => e.entryKind === "expense_paid" && e.status !== "cancelled");
+  const reimbRec = active.filter((e) => e.entryKind === "reimbursement_received" && e.status !== "cancelled");
+  const fundHeld = active.filter((e) => e.entryKind === "fund_held" && e.status !== "cancelled");
+  const fundOut = active.filter((e) => e.entryKind === "fund_disbursed" && e.status !== "cancelled");
+
+  const totalExpensePaidMinor = sumMinor(expPaid, "amountMinor");
+  const totalExpectedReimbursementMinor = expPaid
+    .filter((e) => e.status !== "not_reimbursable")
+    .reduce((sum, e) => sum + (e.expectedReimbursementMinor ?? e.amountMinor), 0);
+  const totalReimbursedMinor = sumMinor(reimbRec, "amountMinor");
+  const outstandingReimbursementMinor =
+    project.status === "cancelled" ? 0 : Math.max(0, totalExpectedReimbursementMinor - totalReimbursedMinor);
+  const nonReimbursableMinor = Math.max(0, totalExpensePaidMinor - totalExpectedReimbursementMinor);
+
+  const totalHeldInMinor = sumMinor(fundHeld, "amountMinor");
+  const totalDisbursedMinor = sumMinor(fundOut, "amountMinor");
+  const heldBalanceMinor =
+    project.status === "cancelled" ? 0 : Math.max(0, totalHeldInMinor - totalDisbursedMinor);
+
+  let reimbursementStatus = "pending_reimbursement";
+  if (project.status === "cancelled") reimbursementStatus = "cancelled";
+  else if (totalExpectedReimbursementMinor === 0 && totalExpensePaidMinor > 0) reimbursementStatus = "not_reimbursable";
+  else if (totalExpectedReimbursementMinor > 0 && outstandingReimbursementMinor === 0) reimbursementStatus = "fully_reimbursed";
+  else if (totalReimbursedMinor > 0 && outstandingReimbursementMinor > 0) reimbursementStatus = "partially_reimbursed";
+
+  const overdueEntries = expPaid.filter((e) => {
+    if (!e.dueDate || e.status === "not_reimbursable" || e.status === "fully_reimbursed") return false;
+    return outstandingReimbursementMinor > 0 && diffDays(now, e.dueDate) < 0;
+  });
+
+  return {
+    ...project,
+    totalExpensePaidMinor,
+    totalExpectedReimbursementMinor,
+    totalReimbursedMinor,
+    outstandingReimbursementMinor,
+    nonReimbursableMinor,
+    reimbursementStatus,
+    totalHeldInMinor,
+    totalDisbursedMinor,
+    heldBalanceMinor,
+    overdueCount: overdueEntries.length,
+    entryCount: active.length,
+    lastEntryDate: active.map((e) => e.date).sort().pop() || null,
+  };
+}
+
+export function buildExternalProject(input) {
+  const name = (input.name || "").trim();
+  const sponsor = (input.sponsor || "").trim();
+  if (!name) return fail("Enter a project or fund name.");
+  if (!sponsor) return fail("Enter the person or organisation responsible.");
+  if (input.kind !== "reimbursable_project" && input.kind !== "third_party_fund") {
+    return fail("Choose reimbursable project or third-party fund.");
+  }
+  return {
+    ok: true,
+    records: [
+      {
+        table: "external_projects",
+        record: stamp({
+          id: input.id || rid(),
+          name,
+          sponsor,
+          kind: input.kind,
+          currency: (input.currency || "NGN").trim() || "NGN",
+          status: input.status || "active",
+          notes: (input.notes || "").trim() || null,
+        }),
+      },
+    ],
+  };
+}
+
+export function buildProjectEntry(input, { projects, entries, now = new Date() }) {
+  const project = live(projects).find((p) => p.id === input.projectId);
+  if (!project) return fail("Choose an external project or third-party fund.");
+  if (project.status === "cancelled") return fail("This project has been cancelled.");
+
+  const validKinds = ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed"];
+  if (!validKinds.includes(input.entryKind)) return fail("Unsupported project entry kind.");
+
+  const description = (input.description || "").trim();
+  if (!description) return fail("Enter a short description.");
+  if (!isInt(input.amountMinor) || input.amountMinor <= 0) return fail("Enter an amount above 0.");
+
+  const date = input.date ? iso(input.date) : iso(now);
+  if (Number.isNaN(new Date(date).getTime())) return fail("Date isn't valid.");
+
+  let dueDate = null;
+  if (input.dueDate) {
+    dueDate = iso(input.dueDate);
+    if (Number.isNaN(new Date(dueDate).getTime())) return fail("Due date isn't valid.");
+    if (DAY_KEY(dueDate) < DAY_KEY(date)) {
+      return fail("The due date cannot be earlier than the transaction date. Please select the transaction date or a future date.");
+    }
+  }
+
+  const st = projectState(project, entries, now);
+  let expectedReimbursementMinor = input.expectedReimbursementMinor ?? null;
+  let status = input.status || null;
+
+  if (input.entryKind === "expense_paid") {
+    if (status === "not_reimbursable") {
+      expectedReimbursementMinor = 0;
+    } else {
+      expectedReimbursementMinor = expectedReimbursementMinor == null ? input.amountMinor : expectedReimbursementMinor;
+      if (!isInt(expectedReimbursementMinor) || expectedReimbursementMinor < 0 || expectedReimbursementMinor > input.amountMinor) {
+        return fail("Expected reimbursement must be between 0 and the amount paid.");
+      }
+      status = expectedReimbursementMinor === 0 ? "not_reimbursable" : "pending_reimbursement";
+    }
+  } else if (input.entryKind === "reimbursement_received") {
+    if (st.outstandingReimbursementMinor <= 0) {
+      return fail("There is no outstanding reimbursement receivable on this project.");
+    }
+    if (input.amountMinor > st.outstandingReimbursementMinor) {
+      return fail(`Reimbursement exceeds outstanding receivable (${st.outstandingReimbursementMinor / 100}).`);
+    }
+    expectedReimbursementMinor = null;
+    status = input.amountMinor === st.outstandingReimbursementMinor ? "fully_reimbursed" : "partially_reimbursed";
+  } else if (input.entryKind === "fund_disbursed") {
+    if (input.amountMinor > st.heldBalanceMinor) {
+      return fail(`Disbursement exceeds available third-party funds held (${st.heldBalanceMinor / 100}). Record excess paid out-of-pocket as a reimbursable expense.`);
+    }
+    expectedReimbursementMinor = null;
+  } else {
+    expectedReimbursementMinor = null;
+  }
+
+  const ref = (input.reference || "").trim() || newReference("PRJ", date);
+  if (live(entries).some((e) => e.reference === ref)) {
+    return fail(`Reference ${ref} is already used.`);
+  }
+
+  return {
+    ok: true,
+    records: [
+      {
+        table: "project_entries",
+        record: stamp({
+          id: input.id || rid(),
+          projectId: project.id,
+          entryKind: input.entryKind,
+          description,
+          amountMinor: input.amountMinor,
+          expectedReimbursementMinor,
+          date,
+          dueDate,
+          sourceWorkspace: input.sourceWorkspace || "personal",
+          channel: input.channel || null,
+          reference: ref,
+          status,
+          attachment: input.attachment || null,
+          reversalOf: null,
+          notes: (input.notes || "").trim() || null,
+        }),
+      },
+    ],
+  };
+}
+
+export function buildProjectEntryReversal(entryId, { entries, now = new Date() }, { note } = {}) {
+  const all = live(entries);
+  const e = all.find((x) => x.id === entryId);
+  if (!e) return fail("That project entry doesn't exist.");
+  if (e.reversalOf) return fail("A reversal cannot itself be reversed.");
+  if (all.some((x) => x.reversalOf === e.id)) return fail("This entry has already been reversed.");
+  return {
+    ok: true,
+    records: [
+      {
+        table: "project_entries",
+        record: stamp({
+          id: rid(),
+          projectId: e.projectId,
+          entryKind: e.entryKind,
+          description: `Reversal: ${e.description}`.slice(0, 190),
+          amountMinor: e.amountMinor,
+          expectedReimbursementMinor: e.expectedReimbursementMinor ?? null,
+          date: iso(now),
+          dueDate: null,
+          sourceWorkspace: e.sourceWorkspace || "personal",
+          channel: e.channel || null,
+          reference: newReference("PRV", now),
+          status: "cancelled",
+          attachment: null,
+          reversalOf: e.id,
+          notes: (note || "").trim() || `Reversal of ${e.reference}`,
+        }),
+      },
+    ],
+  };
+}
+
+export function personalLedgerSummary({
+  transactions = [],
+  personalObligations = [],
+  personalRepayments = [],
+  externalProjects = [],
+  projectEntries = [],
+  transfers = [],
+  period = null,
+  now = new Date(),
+}) {
+  const inP = (d) => (!period ? true : inPeriod(d, period));
+  const effTx = effectiveTransactions(transactions);
+  const sumTx = (type, filterPeriod) =>
+    effTx
+      .filter((t) => t.type === type && (filterPeriod ? inP(t.date) : true))
+      .reduce((acc, t) => acc + txMinor(t), 0);
+
+  const incomeMinor = sumTx("income", true);
+  const ordinaryExpenseMinor = sumTx("expense", true);
+  const savingsAllocatedMinor = sumTx("savings", true);
+  const netCashFlowMinor = incomeMinor - ordinaryExpenseMinor;
+
+  const liveTr = live(transfers);
+  const transfersInMinor = sumMinor(liveTr.filter((t) => t.toWorkspace === "personal" && inP(t.date)));
+  const transfersOutMinor = sumMinor(liveTr.filter((t) => t.fromWorkspace === "personal" && inP(t.date)));
+  const allTransfersInMinor = sumMinor(liveTr.filter((t) => t.toWorkspace === "personal"));
+  const allTransfersOutMinor = sumMinor(liveTr.filter((t) => t.fromWorkspace === "personal"));
+
+  const obStates = live(personalObligations).map((o) => personalObligationState(o, personalRepayments, now));
+  const activeBorrowed = obStates.filter((o) => o.kind === "borrowed" && o.status !== "cancelled");
+  const activeLent = obStates.filter((o) => o.kind === "lent" && o.status !== "cancelled");
+
+  const effRep = effectivePersonalRepayments(personalRepayments);
+  const obById = new Map(obStates.map((o) => [o.id, o]));
+
+  const borrowedInPeriodMinor = sumMinor(activeBorrowed.filter((o) => inP(o.issuedDate)), "principalMinor");
+  const lentOutInPeriodMinor = sumMinor(activeLent.filter((o) => inP(o.issuedDate)), "principalMinor");
+  const borrowedRepaidInPeriodMinor = sumMinor(
+    effRep.filter((r) => obById.get(r.obligationId)?.kind === "borrowed" && inP(r.date))
+  );
+  const lentRepaidInPeriodMinor = sumMinor(
+    effRep.filter((r) => obById.get(r.obligationId)?.kind === "lent" && inP(r.date))
+  );
+
+  const borrowedAllMinor = sumMinor(activeBorrowed, "principalMinor");
+  const lentAllMinor = sumMinor(activeLent, "principalMinor");
+  const borrowedRepaidAllMinor = sumMinor(
+    effRep.filter((r) => obById.get(r.obligationId)?.kind === "borrowed")
+  );
+  const lentRepaidAllMinor = sumMinor(
+    effRep.filter((r) => obById.get(r.obligationId)?.kind === "lent")
+  );
+
+  const borrowedOutstandingMinor = sumMinor(activeBorrowed, "outstandingMinor");
+  const borrowedOverdueMinor = sumMinor(
+    activeBorrowed.filter((o) => o.status === "overdue"),
+    "outstandingMinor"
+  );
+  const lentOutstandingMinor = sumMinor(activeLent, "outstandingMinor");
+  const lentOverdueMinor = sumMinor(
+    activeLent.filter((o) => o.status === "overdue"),
+    "outstandingMinor"
+  );
+
+  const projStates = live(externalProjects).map((p) => projectState(p, projectEntries, now));
+  const effProjEnt = effectiveProjectEntries(projectEntries).filter((e) => e.status !== "cancelled");
+  const projExpPersonalAll = effProjEnt.filter(
+    (e) => e.entryKind === "expense_paid" && (e.sourceWorkspace || "personal") === "personal"
+  );
+  const projReimbPersonalAll = effProjEnt.filter(
+    (e) => e.entryKind === "reimbursement_received" && (e.sourceWorkspace || "personal") === "personal"
+  );
+
+  const projectPaidInPeriodMinor = sumMinor(projExpPersonalAll.filter((e) => inP(e.date)));
+  const reimbursedInPeriodMinor = sumMinor(projReimbPersonalAll.filter((e) => inP(e.date)));
+
+  const thirdPartyHeldInPeriodMinor = sumMinor(
+    effProjEnt.filter((e) => e.entryKind === "fund_held" && inP(e.date))
+  );
+  const thirdPartyDisbursedInPeriodMinor = sumMinor(
+    effProjEnt.filter((e) => e.entryKind === "fund_disbursed" && inP(e.date))
+  );
+
+  const reimbursementReceivableMinor = sumMinor(projStates, "outstandingReimbursementMinor");
+  const nonReimbursableProjectCostMinor = sumMinor(projStates, "nonReimbursableMinor");
+  const thirdPartyHeldBalanceMinor = sumMinor(projStates, "heldBalanceMinor");
+
+  const userPersonalCashMinor =
+    sumTx("income", false) -
+    sumTx("expense", false) +
+    allTransfersInMinor -
+    allTransfersOutMinor +
+    borrowedAllMinor -
+    borrowedRepaidAllMinor -
+    lentAllMinor +
+    lentRepaidAllMinor -
+    sumMinor(projExpPersonalAll) +
+    sumMinor(projReimbPersonalAll);
+
+  return {
+    incomeMinor,
+    ordinaryExpenseMinor,
+    savingsAllocatedMinor,
+    netCashFlowMinor,
+    transfersInMinor,
+    transfersOutMinor,
+    borrowedInPeriodMinor,
+    borrowedRepaidInPeriodMinor,
+    lentOutInPeriodMinor,
+    lentRepaidInPeriodMinor,
+    borrowedOutstandingMinor,
+    borrowedOverdueMinor,
+    lentOutstandingMinor,
+    lentOverdueMinor,
+    projectPaidInPeriodMinor,
+    reimbursedInPeriodMinor,
+    reimbursementReceivableMinor,
+    nonReimbursableProjectCostMinor,
+    thirdPartyHeldInPeriodMinor,
+    thirdPartyDisbursedInPeriodMinor,
+    thirdPartyHeldBalanceMinor,
+    userPersonalCashMinor,
+    thirdPartyCashHeldMinor: thirdPartyHeldBalanceMinor,
+    totalCashOnHandMinor: userPersonalCashMinor + thirdPartyHeldBalanceMinor,
+    obligations: obStates,
+    projects: projStates,
+  };
+}

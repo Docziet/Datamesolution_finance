@@ -1,0 +1,887 @@
+# DATAMESOLUTION FINANCE
+## PRODUCT IMPROVEMENT PRD — EXISTING APPLICATION
+
+**Product:** Datamesolution Finance  
+**Company:** Datamesolution Technologies  
+**Project type:** Improvement and extension of an existing working application  
+**Development environment:** Google AI Studio Build Mode  
+**Priority:** Financial accuracy, ledger integrity, usability, customer management, personal and business financial visibility.
+
+---
+
+# 1. PROJECT OBJECTIVE
+
+We already have an existing Datamesolution Finance application.
+
+This is NOT a request to rebuild the application from scratch.
+
+Your responsibility is to inspect the existing application, understand how its features currently work, identify functional and logical weaknesses, and improve it incrementally.
+
+The objective is to transform the application into a dependable financial management and ledger system that can track:
+
+1. Personal income and expenditure.
+2. Personal money borrowed from other people or institutions.
+3. Money lent personally to other people.
+4. Business income, sales, expenses and liabilities.
+5. Customer purchases, credit sales and outstanding debts.
+6. External projects and expenses paid on behalf of other people or organisations.
+7. Reimbursements expected from individuals, organisations or project sponsors.
+8. Budgets, savings, cash flow and financial performance.
+9. Money belonging to other people that is temporarily being managed by the user.
+
+The application must provide a clear picture of where money comes from, where it goes, who owes money, whom the user owes, what is expected to be reimbursed, and how much money is actually available.
+
+**Core principle: Financial records must be logically correct before the application becomes visually impressive.**
+
+Do not implement all the requirements in one generation. Work in controlled phases, with testing and approval checkpoints.
+
+# 2. NON-NEGOTIABLE DEVELOPMENT RULES
+
+Before making changes:
+
+1. Inspect the actual repository and existing application.
+2. Identify the current pages, components, database tables, API routes, financial calculations and integrations.
+3. Identify which requested features already exist and which are incomplete or defective.
+4. Preserve all working functionality.
+5. Do not create duplicate pages, tables, transactions or financial calculations unnecessarily.
+6. Do not replace the existing technology stack without approval.
+7. Do not use mock data as actual financial records.
+8. Do not replace persistent database storage with localStorage.
+9. Do not silently delete or reset existing user records.
+10. Use proper database migrations for schema changes.
+11. Ensure financial operations are atomic and protected against duplicate submissions.
+12. Do not mark a phase complete without testing it.
+
+Use the existing React, Node.js, PostgreSQL and established application architecture.
+
+If you identify a fundamental architectural problem, explain it and propose a solution before implementing a major change.
+
+# 3. CUSTOMER MANAGEMENT AND CUSTOMER LEDGER
+
+This is one of the highest-priority improvements.
+
+The customer management system must function as a proper customer ledger, not merely a form for adding customer names.
+
+## 3.1 Customer directory
+
+Create or improve the customer page to provide a proper list of existing customers.
+
+The page must support:
+
+- View all customers.
+- Search by customer name.
+- Search by phone number.
+- Filter customers by outstanding debt.
+- Filter customers with overdue balances.
+- Filter fully settled customers.
+- Sort by name, amount owed, date added and most recent transaction.
+- View customer contact details.
+- View total purchases.
+- View total payments made.
+- View outstanding balance.
+- View total number of transactions.
+- View last transaction date.
+- Quickly open a customer's complete ledger.
+
+The customer directory must have useful summary figures.
+
+For example:
+
+- Total customers.
+- Customers with outstanding balances.
+- Total outstanding customer debt.
+- Overdue customer debt.
+
+Do not make the page unnecessarily crowded. Use clear summaries and a searchable table or responsive customer cards.
+
+## 3.2 Customer profile and transaction history
+
+Every customer should have a dedicated profile page.
+
+The profile should contain:
+
+**Customer information**
+- Full name.
+- Phone number.
+- Email address, if provided.
+- Address, if provided.
+- Notes.
+- Date added.
+
+**Financial summary**
+- Total purchases.
+- Total amount paid.
+- Outstanding balance.
+- Total number of purchase transactions.
+- Total amount borrowed from the business, where applicable.
+- Total amount repaid.
+- Outstanding loan balance, where applicable.
+- Overdue amount.
+- Last payment date.
+
+**Transaction history**
+
+Show a chronological ledger containing:
+
+- Credit purchases.
+- Fully paid purchases.
+- Partially paid purchases.
+- Loans given.
+- Repayments.
+- Returns and credit adjustments.
+- Other relevant customer financial activities.
+
+Each entry must show its date, description, amount, payment status and remaining balance where applicable.
+
+Users should be able to filter the history by transaction type and date range.
+
+## 3.3 Customer financial calculations
+
+Use precise definitions.
+
+- Total purchases = the gross value of completed customer sales, adjusted for valid returns or credit notes.
+- Total payments = actual payments allocated to the customer's obligations.
+- Outstanding credit sales = unpaid balances on customer credit sales.
+- Outstanding loans = unpaid balances on separate loan obligations.
+- Total customer receivables = outstanding credit sales plus outstanding loans, without duplication.
+
+A customer repayment must reduce an existing obligation. It must not be counted as a new sale or new income.
+
+Do not count the same debt twice because it appears in both a sale record and a customer balance summary.
+
+The customer summary must be calculated from authoritative financial records, not manually maintained totals that can become inconsistent.
+
+## 3.4 Customer reminders
+
+Provide a simple way to remind customers about their outstanding balances.
+
+A user should be able to:
+
+- Open a customer's profile.
+- See the total amount owed.
+- Select an individual overdue obligation or the customer's total outstanding balance.
+- Generate a clear payment reminder.
+- Send or share the reminder using available communication integrations.
+- Use WhatsApp where the existing integration supports it.
+- Copy the reminder message if direct sending is unavailable.
+- Record when a reminder was sent.
+- View previous reminder history.
+
+A reminder should include:
+
+- Customer name.
+- Outstanding amount.
+- Relevant transaction or obligation references.
+- Due dates.
+- Payment instructions, where configured.
+- Business name and contact details.
+
+Example:
+
+"Hello Chinedu, this is a friendly reminder that your outstanding balance with Datamesolution Stores is ₦45,000. Kindly arrange payment at your earliest convenience. Thank you."
+
+The reminder amount must be generated from the customer's actual outstanding ledger balance.
+
+Do not send reminders automatically without user approval.
+
+Do not send a reminder for an obligation that has already been fully paid or reversed.
+
+# 4. TRANSACTION DUE-DATE VALIDATION
+
+There is an important logical problem with the current transaction form.
+
+A user must not be able to create a transaction today and assign a due date that has already passed relative to that transaction date.
+
+For example:
+
+- Transaction date: Wednesday, 18 November.
+- Due date: Monday, 16 November.
+
+This must be rejected because the due date is earlier than the transaction date.
+
+## Required behaviour
+
+For credit sales and loans:
+
+- Due date must be on or after the transaction date.
+- Same-day payment deadlines should be permitted.
+- Future due dates should be permitted.
+- Past due dates relative to the transaction date must be rejected.
+- Validation must happen in both the frontend and backend.
+- The date picker should prevent invalid selections where possible.
+- Provide a clear validation message.
+
+Suggested message:
+
+"The due date cannot be earlier than the transaction date. Please select the transaction date or a future date."
+
+Important distinctions:
+
+- Do not prevent users from recording historical transactions.
+- Do not compare a historical transaction's due date only against today's date.
+- Validate the due date against the transaction date.
+- A transaction that was valid when created may become overdue as time passes. That is normal and must be supported.
+
+For existing records with invalid due dates, identify them during the audit. Do not automatically change their dates without approval.
+
+# 5. CUSTOMER IMPORT THROUGH CSV
+
+Add a CSV import feature to customer management.
+
+Users should be able to import multiple customer records without creating them one at a time.
+
+## Required functionality
+
+1. Provide a downloadable sample CSV template.
+2. Allow users to upload a CSV file.
+3. Read and validate its contents.
+4. Display a preview before import.
+5. Allow users to map CSV columns to customer fields where necessary.
+6. Identify missing required information.
+7. Identify invalid phone numbers and malformed records.
+8. Detect possible duplicate customers.
+9. Allow users to review duplicate records.
+10. Allow valid records to be imported in batches.
+11. Show successful imports, skipped records and failed records.
+12. Provide an error report for records that could not be imported.
+
+Suggested CSV fields:
+
+- Full Name
+- Phone Number
+- Email
+- Address
+- Notes
+
+The system should support common CSV formats and reasonable variations in column names.
+
+## Duplicate handling
+
+Phone number should be an important duplicate-detection field, but it must not be the only possible matching method.
+
+Where duplicates are suspected:
+
+- Do not silently create duplicate customers.
+- Show the existing customer and imported record.
+- Let the user decide whether to skip, update or import as a separate customer where appropriate.
+
+Never overwrite existing customer information without explicit user confirmation.
+
+CSV import must not automatically create sales, loans, payments or debts.
+
+# 6. PERSONAL AND BUSINESS FINANCIAL LEDGER
+
+The application must distinguish different financial contexts.
+
+A user should not be forced to record every financial activity as either a business income or business expense.
+
+Introduce or improve a financial classification system that supports the following contexts.
+
+## 6.1 Personal finances
+
+Support:
+
+- Personal income.
+- Personal expenses.
+- Personal savings.
+- Personal transfers.
+- Money borrowed personally.
+- Money lent personally.
+- Debt repayment.
+- Personal reimbursement claims.
+
+## 6.2 Business finances
+
+Support:
+
+- Business revenue and sales.
+- Business expenses.
+- Customer credit sales.
+- Loans given by the business.
+- Business borrowing and liabilities.
+- Supplier payments.
+- Customer repayments.
+- Business transfers.
+- Business reimbursements.
+
+Each business must maintain independent financial records.
+
+## 6.3 External projects and third-party financial activities
+
+This is an important requirement.
+
+Sometimes the user pays for something on behalf of another person, organisation or external project.
+
+Examples:
+
+- Transport paid for an organisation.
+- Fuel purchased for a project.
+- Money spent on behalf of a supervisor.
+- Expenses incurred for an event pending reimbursement.
+- Money received temporarily to manage on behalf of another person.
+
+These should not automatically be recorded as ordinary personal or business expenses.
+
+Introduce a suitable project, external activity or reimbursement tracking capability.
+
+Each record should support:
+
+- Project or activity name.
+- Person or organisation responsible.
+- Description.
+- Amount.
+- Date incurred.
+- Payment source.
+- Expected reimbursement amount.
+- Reimbursement due date, if applicable.
+- Status.
+- Supporting receipt or attachment, where supported.
+- Notes.
+
+Suggested statuses:
+
+- Pending reimbursement.
+- Partially reimbursed.
+- Fully reimbursed.
+- Not reimbursable.
+- Cancelled.
+
+## 6.4 Correct reimbursement accounting
+
+If a user pays ₦20,000 on behalf of an organisation and expects reimbursement:
+
+- Record the ₦20,000 cash outflow.
+- Record a corresponding reimbursement receivable.
+- Do not automatically treat the amount as an ordinary personal expense.
+- When ₦20,000 is reimbursed, clear the receivable.
+- Do not count the reimbursement as new income or profit.
+
+If only ₦10,000 is reimbursed, the remaining ₦10,000 must remain outstanding.
+
+Support partial reimbursement.
+
+## 6.5 Personal borrowing and lending
+
+The system must distinguish:
+
+**Money borrowed by the user**
+
+This creates a liability.
+
+Track:
+
+- Lender.
+- Original borrowed amount.
+- Date borrowed.
+- Due date.
+- Interest or fees, if applicable.
+- Repayments.
+- Outstanding amount.
+- Payment history.
+
+**Money lent by the user**
+
+This creates a receivable.
+
+Track:
+
+- Borrower.
+- Original amount lent.
+- Date lent.
+- Due date.
+- Interest or fees, if applicable.
+- Partial repayments.
+- Outstanding amount.
+- Reminder history.
+
+Repayments must not be classified as ordinary income or expenses.
+
+## 6.6 Money held for other people
+
+Where the user receives money that belongs to someone else, the system should be able to record the source, owner and purpose of those funds.
+
+Do not automatically treat these funds as personal income or business revenue.
+
+The system should distinguish money owned by the user from money temporarily held on behalf of another person or organisation.
+
+## 6.7 Workspace and financial scope
+
+Introduce a clear way to distinguish:
+
+- Personal.
+- Business.
+- External project.
+- Third-party funds.
+
+Use the existing workspace architecture where possible.
+
+Do not introduce unnecessary duplicate systems.
+
+The same underlying transaction and ledger services should be reused where appropriate, while maintaining correct financial ownership and reporting boundaries.
+
+# 7. BUDGET VISIBILITY AND MONTHLY VIEW
+
+Budgets should be easier to see and monitor.
+
+At present, budget information needs better visibility.
+
+## Required improvements
+
+The dashboard should display a useful budget summary.
+
+For example:
+
+- Total monthly budget.
+- Amount spent.
+- Remaining budget.
+- Percentage consumed.
+- Categories approaching their limits.
+- Categories exceeding their limits.
+
+Users should be able to switch between reporting periods.
+
+At minimum:
+
+- Monthly view.
+- Yearly view.
+
+The monthly view should allow users to move between months.
+
+The yearly view should provide an overview of monthly budget performance.
+
+## Budget calculations
+
+For each budget:
+
+- Budget amount.
+- Actual qualifying expenditure.
+- Remaining amount.
+- Percentage spent.
+- Status.
+
+Example:
+
+Monthly food budget: ₦100,000  
+Amount spent: ₦65,000  
+Remaining: ₦35,000  
+Usage: 65%
+
+Use actual qualifying expenses rather than all cash outflows.
+
+Do not count:
+
+- Transfers between the user's own accounts.
+- Loan principal repayments as ordinary spending.
+- Reimbursements received as negative spending unless the accounting model explicitly supports that treatment.
+- Customer repayments as business expenses.
+
+Support budget period selection and category-based budgets.
+
+Do not destroy existing budget records when adding monthly and yearly views.
+
+# 8. DASHBOARD AND FINANCIAL OVERVIEW
+
+Improve the dashboard so that it gives the user a meaningful financial picture.
+
+The dashboard should not simply display attractive numbers without explaining what they represent.
+
+Consider the following sections:
+
+## Financial overview
+
+- Total income.
+- Total expenses.
+- Net cash flow.
+- Available balance, where reliable opening balances and cash accounts exist.
+- Outstanding receivables.
+- Outstanding liabilities.
+- Expected reimbursements.
+- Budget status.
+
+## Quick actions
+
+- Add income.
+- Add expense.
+- Record a sale.
+- Add customer.
+- Record repayment.
+- Record money borrowed.
+- Record money lent.
+- Record reimbursement.
+- View reports.
+
+## Alerts
+
+- Overdue customer balances.
+- Upcoming repayment deadlines.
+- Outstanding reimbursements.
+- Budgets approaching limits.
+- Unusual spending.
+
+All figures must respect the currently selected workspace and date range.
+
+Do not mix personal and business financial figures into a single total without clearly labelling the combined view.
+
+# 9. MOBILE EXPERIENCE AND RESPONSIVE DESIGN
+
+The mobile experience needs significant improvement.
+
+The application should be comfortable to use on a typical Android smartphone.
+
+Inspect every major page, not just the dashboard.
+
+Required improvements:
+
+- Responsive navigation.
+- Appropriate mobile menu or bottom navigation where suitable.
+- Readable financial figures.
+- Responsive transaction tables.
+- Customer cards or mobile-friendly customer lists.
+- Forms that fit small screens.
+- Proper date-picker behaviour.
+- Accessible buttons and touch targets.
+- No horizontal overflow.
+- Clear spacing.
+- Responsive charts.
+- Useful loading, empty and error states.
+- Mobile-friendly modals and drawers.
+- Persistent but unobtrusive primary actions.
+
+Do not simply shrink the desktop interface.
+
+Reorganise components for mobile usability while preserving the functionality available on desktop.
+
+Test at narrow mobile widths, tablet widths and desktop widths.
+
+# 10. BRANDING AND LOADING SCREEN
+
+The current application loading logo is not satisfactory.
+
+Replace it with the existing official Datamesolution Finance logo or official Datamesolution company logo.
+
+Requirements:
+
+1. Inspect the existing brand assets in the repository.
+2. Identify the correct official logo.
+3. Prefer the appropriate existing SVG or transparent PNG.
+4. Do not invent a new company logo.
+5. Do not use an unrelated generic financial icon as the main brand identity.
+6. Update the loading screen and application splash/loading states.
+7. Check the logo against both light and dark backgrounds.
+8. Maintain appropriate proportions and spacing.
+9. Update the favicon or app icon only if the correct existing brand asset is available.
+
+The loading screen should be professional, lightweight and consistent with the application design.
+
+# 11. GENERAL PRODUCT AND UX IMPROVEMENTS
+
+Inspect the entire application and identify other improvements that would materially improve financial tracking.
+
+Pay particular attention to:
+
+- Transactions.
+- Categories.
+- Budgets.
+- Savings.
+- Reports.
+- Customers.
+- Credit and loans.
+- Repayments.
+- Dashboard.
+- Workspace switching.
+- Search and filtering.
+- Data export.
+- AI Coach.
+- Financial summaries.
+
+Improve existing features rather than adding unnecessary new modules.
+
+Ensure users can easily correct mistakes.
+
+Financial records should support appropriate editing, cancellation, reversal or adjustment workflows.
+
+Avoid permanently deleting posted financial records when doing so would compromise the audit trail.
+
+Where a transaction is corrected or reversed, preserve the original record and maintain a traceable history.
+
+Improve search, date filtering, pagination and transaction descriptions where necessary.
+
+# 12. FINANCIAL DATA INTEGRITY AND ACCOUNTING RULES
+
+This section is critical.
+
+Datamesolution Finance is a financial ledger. Incorrect calculations can cause users to make bad financial decisions.
+
+All authoritative calculations must be performed by deterministic backend services.
+
+Gemini may explain financial information but must not invent balances or independently calculate authoritative figures.
+
+Apply these principles:
+
+1. Store monetary values using appropriate integer minor units, such as kobo for NGN.
+2. Avoid floating-point arithmetic for financial calculations.
+3. Use database transactions for operations involving multiple related financial records.
+4. Prevent duplicate payment and repayment processing.
+5. Preserve historical records.
+6. Maintain accurate transaction timestamps and dates.
+7. Use consistent currency handling.
+8. Enforce user and workspace ownership.
+9. Validate financial amounts on the backend.
+10. Maintain an audit trail for material changes.
+
+## Important financial distinctions
+
+Do not treat these as interchangeable:
+
+- Income.
+- Revenue.
+- Cash received.
+- Customer credit sales.
+- Accounts receivable.
+- Loan principal.
+- Debt repayment.
+- Expense.
+- Transfer.
+- Liability.
+- Reimbursement receivable.
+- Third-party funds.
+
+For example:
+
+A customer purchases goods worth ₦50,000 on credit and later pays ₦20,000.
+
+Correct result:
+
+- Purchase value: ₦50,000.
+- Payment received: ₦20,000.
+- Outstanding customer debt: ₦30,000.
+- Sales revenue must not increase by another ₦20,000 when the customer repays.
+
+Similarly, when a user repays ₦10,000 of a personal loan, the liability reduces by ₦10,000. The repayment must not be counted as a new ordinary expense if the principal and interest are being tracked separately.
+
+# 13. IMPLEMENTATION PHASES
+
+Do not implement this entire PRD in one generation.
+
+Work in the following phases.
+
+## PHASE 0 — FULL APPLICATION AUDIT AND IMPLEMENTATION PLAN
+
+This phase is read-only.
+
+Inspect the current codebase and produce:
+
+1. Current application architecture.
+2. Existing pages and features.
+3. Existing database schema.
+4. Existing transaction and ledger logic.
+5. Existing customer and credit functionality.
+6. Existing budget implementation.
+7. Current mobile responsiveness.
+8. Existing brand assets.
+9. Known bugs and logical weaknesses.
+10. Required database changes.
+11. Risks of modifying existing records.
+12. Proposed implementation order.
+
+Create a requirement traceability table with:
+
+- Requirement.
+- Existing implementation.
+- Identified gap.
+- Proposed improvement.
+- Files/modules likely affected.
+- Dependencies.
+- Test requirements.
+- Priority.
+
+Identify any contradictions between the current implementation and this PRD.
+
+Do not write implementation code in Phase 0.
+
+Present the findings and wait for approval.
+
+## PHASE 1 — FINANCIAL LEDGER FOUNDATION
+
+Review and improve the underlying financial classification and transaction logic.
+
+Focus on:
+
+- Personal and business separation.
+- External project expenses.
+- Reimbursement receivables.
+- Personal borrowing and lending.
+- Third-party funds.
+- Correct treatment of transfers.
+- Financial consistency.
+- Transaction history and auditability.
+
+Do not proceed to the next phase until financial calculations and database changes have been tested.
+
+## PHASE 2 — CUSTOMER MANAGEMENT AND CREDIT LEDGER
+
+Implement:
+
+- Customer directory.
+- Customer profile.
+- Customer transaction history.
+- Customer purchase totals.
+- Customer payment totals.
+- Outstanding balance.
+- Credit sales.
+- Loans.
+- Partial repayments.
+- Due-date validation.
+- Overdue status.
+- Customer reminders.
+
+Test the financial calculations thoroughly.
+
+## PHASE 3 — CSV CUSTOMER IMPORT
+
+Implement the import workflow, validation, preview, duplicate detection, error reporting and safe batch import.
+
+Test malformed files, duplicate records, missing values and large imports.
+
+## PHASE 4 — BUDGETS AND FINANCIAL DASHBOARD
+
+Improve budget visibility, monthly and yearly views, budget calculations, financial summaries, filters and dashboard alerts.
+
+Ensure reports use consistent calculations.
+
+## PHASE 5 — MOBILE EXPERIENCE AND BRANDING
+
+Improve the entire mobile interface, navigation, responsive forms, tables, charts and loading states.
+
+Replace the current loading logo with the correct existing Datamesolution brand asset.
+
+## PHASE 6 — SYSTEM-WIDE QUALITY ASSURANCE AND POLISH
+
+Review the entire application after the earlier phases.
+
+Test:
+
+- All major user journeys.
+- Financial calculations.
+- Data isolation.
+- Mobile and desktop layouts.
+- Search and filters.
+- CSV import.
+- Reminders.
+- Database migrations.
+- Existing features that should not have been affected.
+
+Resolve defects before considering the improvement project complete.
+
+This phase should also identify additional high-value improvements discovered during implementation.
+
+# 14. TESTING AND ACCEPTANCE CRITERIA
+
+Every phase must have explicit acceptance criteria.
+
+Examples:
+
+**Customer management**
+
+- A user can list all existing customers.
+- A user can open a customer profile.
+- The profile shows accurate purchases, payments and outstanding balances.
+- Partial repayments update the correct obligation.
+- The customer summary does not double-count debt.
+- Fully paid customers do not appear as owing money.
+
+**Due-date validation**
+
+- Wednesday transaction with Monday due date is rejected.
+- Wednesday transaction with Wednesday due date is accepted.
+- Wednesday transaction with Thursday due date is accepted.
+- Historical transactions are handled correctly.
+- Backend validation cannot be bypassed.
+
+**CSV import**
+
+- Valid customer records import successfully.
+- Duplicate records are identified.
+- Invalid rows are reported.
+- Existing records are not overwritten silently.
+- Failed imports do not create partial or corrupt customer records.
+
+**Budgets**
+
+- Monthly budgets display the correct spending.
+- Users can navigate between months.
+- Yearly views aggregate the correct monthly figures.
+- Transfers and loan principal repayments are not incorrectly counted as ordinary expenses.
+
+**Reimbursements**
+
+- An expense paid on behalf of an organisation creates an appropriate receivable.
+- Partial reimbursement reduces the outstanding amount.
+- Full reimbursement clears the receivable.
+- Reimbursement does not become artificial new income.
+
+**Mobile**
+
+- Main pages fit small screens.
+- Forms are usable.
+- Tables remain accessible.
+- No unintended horizontal overflow exists.
+- Main actions are easy to reach.
+
+# 15. REQUIRED REPORT AFTER EVERY PHASE
+
+After each phase, provide:
+
+1. What was implemented.
+2. What was improved.
+3. Files changed.
+4. Database changes and migrations.
+5. Tests performed.
+6. Exact test results.
+7. Known limitations.
+8. Any outstanding defects.
+9. Screenshots or demonstration paths where appropriate.
+10. Updated technical documentation.
+11. Updated requirement traceability matrix.
+12. Recommended next phase.
+
+Do not claim that a feature is complete merely because the interface was generated.
+
+The underlying functionality, backend validation, persistence and calculations must all work.
+
+# 16. IMPORTANT APPROVAL RULE
+
+The first task is Phase 0 only.
+
+Do not start implementing Phase 1 or any other phase until the product owner has reviewed and approved the audit.
+
+After each subsequent phase, stop and wait for approval before proceeding.
+
+If a major database redesign or potentially destructive migration is necessary, explain the reason, migration strategy, backup requirements and risks before implementation.
+
+Do not sacrifice existing user data or working functionality for speed.
+
+# 17. FINAL PRODUCT EXPECTATION
+
+Datamesolution Finance should become a reliable, professional financial management application.
+
+A user should be able to answer questions such as:
+
+- How much money do I have?
+- How much do I owe?
+- How much are people owing me?
+- How much have I spent?
+- How much of my money is tied up in outstanding customer debts?
+- How much money have I lent to people?
+- How much have I borrowed?
+- How much am I expecting to receive as reimbursement?
+- How much of my business money is separate from my personal money?
+- Am I staying within my budget?
+- Which customers have overdue balances?
+- What is my actual financial position over a selected month or year?
+
+The application should make these answers clear, accurate and easy to obtain.
+
+**Build for financial accuracy, practical usability, data integrity and long-term reliability.**
+
+Begin with Phase 0: inspect, audit and report. Do not implement anything yet.

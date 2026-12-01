@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#172033" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="description" content="AI-powered personal and business financial management platform by Datamesolution Technologies." />
+    <meta property="og:title" content="Datamesolution Finance" />
+    <meta property="og:description" content="AI-powered personal and business financial management platform by Datamesolution Technologies." />
+    <title>Datamesolution Finance</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("dm_theme");
+          if (t === "dark" || (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+            document.documentElement.classList.add("dark");
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      #boot-splash {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #f8fafc;
+        color: #172033;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      html.dark #boot-splash {
+        background: #0b1120;
+        color: #f1f5f9;
+      }
+      .boot-splash__card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 10px;
+      }
+      .boot-splash__emblem {
+        width: 82px;
+        height: 82px;
+        border-radius: 20px;
+        background: #ffffff;
+        border: 1px solid #e2e5ee;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 10px 28px rgba(23, 32, 51, 0.12);
+      }
+      html.dark .boot-splash__emblem {
+        background: #f8fafc;
+        border-color: rgba(255, 255, 255, 0.25);
+        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+      }
+      .boot-splash__name {
+        font-size: 1.15rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .boot-splash__sub {
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.2em;
+        text-transform: uppercase;
+        color: #393185;
+      }
+      html.dark .boot-splash__sub {
+        color: #f5b800;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="boot-splash" role="status" aria-label="Loading Datamesolution Finance">
+        <div class="boot-splash__card">
+          <div class="boot-splash__emblem">
+            <img src="/brand/datame-logo.svg" width="56" height="56" alt="Datamesolution" />
+          </div>
+          <div class="boot-splash__name">Datamesolution Finance</div>
+          <div class="boot-splash__sub">Datamesolution Technologies</div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

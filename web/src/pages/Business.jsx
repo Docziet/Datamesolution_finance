@@ -1,0 +1,1193 @@
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
+import { useAuth } from "../context/AuthContext.jsx";
+import { useData } from "../lib/store.jsx";
+import {
+  agingBuckets,
+  businessData,
+  businessSummary,
+  channelsFor,
+  customerDirectorySummary,
+  customerState,
+  generalOverview,
+  obligationState,
+  saleState,
+} from "../../../shared/business.js";
+import { fmtMinor, parseMoney } from "../../../shared/money.js";
+import { dueRecurring } from "../../../shared/ops.js";
+import { resolvePeriod } from "../../../shared/periods.js";
+import { mailLink, renderReminder, templateKind, waLink } from "../../../shared/reminders.js";
+import { inputDateToISO, toInputDate } from "../lib/dates.js";
+import StatCard from "../components/StatCard.jsx";
+import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import CustomerDirectoryPanel from "../components/CustomerDirectoryPanel.jsx";
+import EmptyState from "../components/EmptyState.jsx";
+import { PageSkeleton } from "../components/Skeleton.jsx";
+import { useToast } from "../components/Toast.jsx";
+import Icon from "../components/Icon.jsx";
+import Select from "../components/Select.jsx";
+import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
+
+const kfmt = (v) => compactAxisFmt(v / 100);
+const todayInput = () => toInputDate(new Date());
+
+export default function Business() {
+  const { user } = useAuth();
+  const toast = useToast();
+  const palette = useChartPalette();
+  const {
+    ready,
+    tables,
+    businesses,
+    allCategories,
+    transactions,
+    addBusiness,
+    addCustomer,
+    importCustomersBatch,
+    recordSale,
+    cancelSale,
+    recordBizExpense,
+    recordRecurringDue,
+    recordLoan,
+    recordRepayment,
+    reversePayment,
+    cancelObligation,
+    addTransfer,
+    logReminder,
+  } = useData();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const wsParam = searchParams.get("ws");
+  const tabParam = searchParams.get("tab");
+  const selectedWs = wsParam || "consolidated";
+  const tab = ["overview", "sales", "expenses", "customers", "credit"].includes(tabParam)
+    ? tabParam
+    : "overview";
+  const setSelectedWs = (nextWs) => {
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      p.set("ws", nextWs);
+      return p;
+    });
+  };
+  const setTab = (nextTab) => {
+    setSearchParams((prev) => {
+      const p = new URLSearchParams(prev);
+      p.set("tab", nextTab);
+      return p;
+    });
+  };
+  const [periodId, setPeriodId] = useState("this_month");
+  const [creatingBiz, setCreatingBiz] = useState(false);
+
+  // New business form
+  const [bizName, setBizName] = useState("");
+  const [bizKind, setBizKind] = useState("Retail & Trading");
+  const [bizCurrency, setBizCurrency] = useState(user?.currency || "NGN");
+  const [bizAccounting, setBizAccounting] = useState("accrual");
+  const [bizOpening, setBizOpening] = useState("0");
+
+  // Transfer form (consolidated)
+  const [trFrom, setTrFrom] = useState("personal");
+  const [trTo, setTrTo] = useState("");
+  const [trAmt, setTrAmt] = useState("");
+  const [trNote, setTrNote] = useState("");
+
+  // Sale form
+  const [sTitle, setSTitle] = useState("");
+  const [sQty, setSQty] = useState("1");
+  const [sUnitPrice, setSUnitPrice] = useState("");
+  const [sCost, setSCost] = useState("");
+  const [sCustomerId, setSCustomerId] = useState("");
+  const [sDate, setSDate] = useState(todayInput());
+  const [sPaidMode, setSPaidMode] = useState("full"); // full | credit | split
+  const [sPaidAmount, setSPaidAmount] = useState("");
+  const [sChannel, setSChannel] = useState("Cash");
+  const [sDueDate, setSDueDate] = useState(todayInput());
+  const [sFormError, setSFormError] = useState("");
+  const [splitRows, setSplitRows] = useState([
+    { channel: "Cash", amount: "" },
+    { channel: "Bank transfer", amount: "" },
+  ]);
+
+  // Expense form
+  const [eTitle, setETitle] = useState("");
+  const [eAmt, setEAmt] = useState("");
+  const [eCatId, setECatId] = useState("");
+  const [eChannel, setEChannel] = useState("Cash");
+  const [eSupplier, setESupplier] = useState("");
+  const [eRecurring, setERecurring] = useState("none");
+  const [eDate, setEDate] = useState(todayInput());
+
+  // Customer form
+  const [cName, setCName] = useState("");
+  const [cPhone, setCPhone] = useState("");
+  const [cEmail, setCEmail] = useState("");
+  const [cAddress, setCAddress] = useState("");
+
+  // Loan form
+  const [lCustId, setLCustId] = useState("");
+  const [lPrincipal, setLPrincipal] = useState("");
+  const [lRate, setLRate] = useState("0");
+  const [lIssuedDate, setLIssuedDate] = useState(todayInput());
+  const [lDueDate, setLDueDate] = useState(todayInput());
+  const [lFreq, setLFreq] = useState("one_time");
+  const [lInstallments, setLInstallments] = useState("1");
+  const [lNotes, setLNotes] = useState("");
+  const [lFormError, setLFormError] = useState("");
+
+  // Repayment inputs keyed by obligationId
+  const [repayAmt, setRepayAmt] = useState({});
+  const [repayChan, setRepayChan] = useState({});
+  const [reminderPreview, setReminderPreview] = useState(null);
+  const [bizBusy, setBizBusy] = useState(false);
+  const [trBusy, setTrBusy] = useState(false);
+  const [saleBusy, setSaleBusy] = useState(false);
+  const [expBusy, setExpBusy] = useState(false);
+  const [custBusy, setCustBusy] = useState(false);
+  const [loanBusy, setLoanBusy] = useState(false);
+  const [repayBusyId, setRepayBusyId] = useState(null);
+
+  const period = useMemo(() => resolvePeriod(periodId, new Date()), [periodId]);
+  const activeBusiness = useMemo(() => {
+    if (selectedWs === "consolidated") return null;
+    return businesses.find((b) => b.id === selectedWs) || businesses[0] || null;
+  }, [selectedWs, businesses]);
+
+  const consolidated = useMemo(() => {
+    return generalOverview({ personalTx: transactions, businesses, tables, period });
+  }, [transactions, businesses, tables, period]);
+
+  const bizView = useMemo(() => {
+    if (!activeBusiness) return null;
+    const data = businessData(tables, activeBusiness);
+    const summary = businessSummary(data, period);
+    const channels = channelsFor(data);
+    const dueRec = dueRecurring(data);
+    const salesRows = [...data.sales]
+      .sort((a, b) => yyyymmdd(b.date) - yyyymmdd(a.date))
+      .map((s) => saleState(s, data.payments, data.obligations));
+    const obRows = [...data.obligations]
+      .sort((a, b) => new Date(b.issuedDate) - new Date(a.issuedDate))
+      .map((o) => ({
+        ...obligationState(o, data.payments),
+        customer: data.customers.find((c) => c.id === o.customerId),
+        sale: o.saleId ? data.sales.find((s) => s.id === o.saleId) : null,
+        payments: data.payments.filter((p) => p.obligationId === o.id),
+      }));
+    const custRows = data.customers.map((c) => customerState(c, data));
+    const custSummary = customerDirectorySummary(custRows);
+    const aging = agingBuckets(obRows);
+    const bizCats = allCategories.filter((c) => !c.archived && (!c.businessId || c.businessId === activeBusiness.id));
+    return { data, summary, channels, dueRec, salesRows, obRows, custRows, custSummary, aging, bizCats };
+  }, [activeBusiness, tables, period, allCategories]);
+
+  if (!ready) return <PageSkeleton />;
+
+  const cur = activeBusiness?.currency || user?.currency || "NGN";
+  const mf = (m) => fmtMinor(m, cur);
+
+  async function handleCreateBiz(e) {
+    e.preventDefault();
+    if (!bizName.trim() || bizBusy) return;
+    setBizBusy(true);
+    try {
+      const openingMinor = parseMoney(bizOpening || "0");
+      const created = await addBusiness({
+        name: bizName.trim(),
+        kind: bizKind.trim() || "Retail & Services",
+        currency: bizCurrency,
+        accounting: bizAccounting,
+        openingBalanceMinor: Number.isNaN(openingMinor) ? 0 : openingMinor,
+      });
+      setBizName("");
+      setBizOpening("0");
+      setCreatingBiz(false);
+      setSelectedWs(created.id);
+      toast.success(`Workspace “${created.name}” ready`);
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setBizBusy(false);
+    }
+  }
+
+  async function handleTransfer(e) {
+    e.preventDefault();
+    if (trBusy) return;
+    const amt = parseMoney(trAmt);
+    if (!trTo || trFrom === trTo || !Number.isSafeInteger(amt) || amt <= 0) {
+      return toast.error("Select distinct workspaces and a valid transfer amount.");
+    }
+    setTrBusy(true);
+    try {
+      await addTransfer({
+        fromWorkspace: trFrom,
+        toWorkspace: trTo,
+        amountMinor: amt,
+        date: new Date().toISOString(),
+        note: trNote.trim() || null,
+      });
+      setTrAmt("");
+      setTrNote("");
+      toast.success("Internal transfer recorded");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setTrBusy(false);
+    }
+  }
+
+  async function handleAddSale(e) {
+    e.preventDefault();
+    if (!activeBusiness || saleBusy) return;
+    setSFormError("");
+    const qty = Number(sQty);
+    const unitMinor = parseMoney(sUnitPrice);
+    const costMinor = sCost.trim() ? parseMoney(sCost) : null;
+    if (!Number.isSafeInteger(unitMinor) || unitMinor <= 0) return setSFormError("Enter a valid unit price.");
+    const totalMinor = Math.round(qty * unitMinor);
+
+    if (sPaidMode === "credit") {
+      if (!sDueDate) return setSFormError("Set a due date for the credit balance.");
+      if (sDueDate < sDate) {
+        return setSFormError(
+          "The due date cannot be earlier than the transaction date. Please select the transaction date or a future date."
+        );
+      }
+    }
+
+    setSaleBusy(true);
+    try {
+      let input = {
+        title: sTitle,
+        quantity: qty,
+        unitPriceMinor: unitMinor,
+        costMinor: costMinor != null && !Number.isNaN(costMinor) ? costMinor : null,
+        customerId: sCustomerId || null,
+        date: inputDateToISO(sDate),
+        channel: sChannel,
+        dueDate: sDueDate ? inputDateToISO(sDueDate) : null,
+      };
+
+      if (sPaidMode === "full") {
+        input.paidMinor = totalMinor;
+      } else if (sPaidMode === "credit") {
+        const paid = sPaidAmount.trim() ? parseMoney(sPaidAmount) : 0;
+        if (Number.isNaN(paid)) return setSFormError("Enter a valid deposit amount.");
+        input.paidMinor = paid;
+      } else {
+        const legs = splitRows
+          .map((r) => ({ channel: r.channel, amountMinor: r.amount.trim() ? parseMoney(r.amount) : 0 }))
+          .filter((r) => r.amountMinor > 0);
+        if (!legs.length) return setSFormError("Enter at least one split payment amount.");
+        input.splitPayments = legs;
+      }
+
+      await recordSale(activeBusiness, input);
+      setSTitle("");
+      setSQty("1");
+      setSUnitPrice("");
+      setSCost("");
+      setSPaidAmount("");
+      toast.success("Sale recorded");
+    } catch (err) {
+      setSFormError(err.message);
+    } finally {
+      setSaleBusy(false);
+    }
+  }
+
+  async function handleAddExpense(e) {
+    e.preventDefault();
+    if (!activeBusiness || expBusy) return;
+    const amt = parseMoney(eAmt);
+    if (!Number.isSafeInteger(amt) || amt <= 0) return toast.error("Enter a valid expense amount.");
+    setExpBusy(true);
+    try {
+      await recordBizExpense(activeBusiness, {
+        title: eTitle,
+        amountMinor: amt,
+        categoryId: eCatId || null,
+        channel: eChannel,
+        supplier: eSupplier,
+        recurring: eRecurring,
+        date: inputDateToISO(eDate),
+      });
+      setETitle("");
+      setEAmt("");
+      setESupplier("");
+      toast.success("Business expense recorded");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setExpBusy(false);
+    }
+  }
+
+  async function handleAddCustomer(e) {
+    e.preventDefault();
+    if (!activeBusiness || custBusy) return;
+    setCustBusy(true);
+    try {
+      await addCustomer(activeBusiness, {
+        name: cName,
+        phone: cPhone,
+        email: cEmail,
+        address: cAddress,
+      });
+      setCName("");
+      setCPhone("");
+      setCEmail("");
+      setCAddress("");
+      toast.success("Customer added");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setCustBusy(false);
+    }
+  }
+
+  async function handleAddLoan(e) {
+    e.preventDefault();
+    if (!activeBusiness || loanBusy) return;
+    setLFormError("");
+    const principal = parseMoney(lPrincipal);
+    if (!Number.isSafeInteger(principal) || principal <= 0) return setLFormError("Enter a valid loan principal.");
+    if (!lIssuedDate || !lDueDate) return setLFormError("Select both the loan date and repayment due date.");
+    if (lDueDate < lIssuedDate) {
+      return setLFormError(
+        "The due date cannot be earlier than the transaction date. Please select the transaction date or a future date."
+      );
+    }
+    setLoanBusy(true);
+    try {
+      await recordLoan(activeBusiness, {
+        customerId: lCustId,
+        principalMinor: principal,
+        interestRate: Number(lRate || 0),
+        issuedDate: inputDateToISO(lIssuedDate),
+        dueDate: inputDateToISO(lDueDate),
+        frequency: lFreq,
+        installments: Number(lInstallments || 1),
+        notes: lNotes,
+      });
+      setLPrincipal("");
+      setLRate("0");
+      setLNotes("");
+      toast.success("Cash loan recorded");
+    } catch (err) {
+      setLFormError(err.message);
+    } finally {
+      setLoanBusy(false);
+    }
+  }
+
+  async function handleRepay(ob) {
+    if (repayBusyId === ob.id) return;
+    const raw = repayAmt[ob.id];
+    const amt = parseMoney(raw);
+    if (!Number.isSafeInteger(amt) || amt <= 0) return toast.error("Enter a valid repayment amount.");
+    setRepayBusyId(ob.id);
+    try {
+      await recordRepayment(activeBusiness, {
+        obligationId: ob.id,
+        amountMinor: amt,
+        channel: repayChan[ob.id] || "Cash",
+      });
+      setRepayAmt((p) => ({ ...p, [ob.id]: "" }));
+      toast.success("Repayment recorded");
+    } catch (err) {
+      toast.error(err.message);
+    } finally {
+      setRepayBusyId(null);
+    }
+  }
+
+  function openReminder(ob) {
+    if (ob.status === "paid" || ob.status === "cancelled" || ob.outstandingMinor <= 0) {
+      return toast.info("This obligation is already settled or cancelled.");
+    }
+    const text = renderReminder({
+      state: ob,
+      customer: ob.customer,
+      business: activeBusiness,
+      sale: ob.sale,
+      fmt: mf,
+    });
+    setReminderPreview({
+      ob,
+      kind: templateKind(ob),
+      text,
+      waUrl: waLink(ob.customer?.phone, text),
+      mailUrl: mailLink(ob.customer?.email, `Payment reminder from ${activeBusiness.name}`, text),
+    });
+  }
+
+  const showConsolidated = selectedWs === "consolidated" || !activeBusiness;
+
+  return (
+    <div className="page">
+      <div className="page__header">
+        <div>
+          <p className="eyebrow">Multi-business workspace</p>
+          <h1>{showConsolidated ? "Business Hub & Overview" : activeBusiness.name}</h1>
+        </div>
+        <div className="coach-toolbar">
+          <Select
+            value={showConsolidated ? "consolidated" : activeBusiness.id}
+            onChange={(e) => setSelectedWs(e.target.value)}
+            aria-label="Select business workspace"
+          >
+            <option value="consolidated">Consolidated Overview ({businesses.length})</option>
+            {businesses.map((b) => (
+              <option key={b.id} value={b.id}>{b.name} ({b.currency})</option>
+            ))}
+          </Select>
+          <Select value={periodId} onChange={(e) => setPeriodId(e.target.value)} aria-label="Reporting period">
+            <option value="this_week">This week</option>
+            <option value="this_month">This month</option>
+            <option value="last_30">Last 30 days</option>
+            <option value="this_quarter">This quarter</option>
+            <option value="this_year">This year</option>
+          </Select>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => setCreatingBiz((v) => !v)}>
+            <Icon name="plus" size={14} /> New Business
+          </button>
+        </div>
+      </div>
+
+      {(creatingBiz || businesses.length === 0) && (
+        <section className="panel" style={{ marginBottom: 24 }}>
+          <div className="panel__head">
+            <h2>{businesses.length === 0 ? "Create your first business workspace" : "New business workspace"}</h2>
+            {businesses.length > 0 && (
+              <button type="button" className="btn btn--ghost btn--small" onClick={() => setCreatingBiz(false)}>Close</button>
+            )}
+          </div>
+          <form className="tx-form" onSubmit={handleCreateBiz}>
+            <div className="tx-form__row">
+              <label>Business name<input value={bizName} onChange={(e) => setBizName(e.target.value)} placeholder="e.g. Datame Gadgets Store" required /></label>
+              <label>Category / industry<input value={bizKind} onChange={(e) => setBizKind(e.target.value)} placeholder="Retail, Services, Logistics..." /></label>
+            </div>
+            <div className="tx-form__row">
+              <label>Currency
+                <Select value={bizCurrency} onChange={(e) => setBizCurrency(e.target.value)} aria-label="Business currency">
+                  <option value="NGN">NGN (₦)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="GBP">GBP (£)</option>
+                  <option value="EUR">EUR (€)</option>
+                  <option value="GHS">GHS (₵)</option>
+                  <option value="KES">KES (KSh)</option>
+                </Select>
+              </label>
+              <label>Accounting basis
+                <Select value={bizAccounting} onChange={(e) => setBizAccounting(e.target.value)} aria-label="Accounting basis">
+                  <option value="accrual">Accrual (profit on sales earned)</option>
+                  <option value="cash">Cash (profit on cash collected)</option>
+                </Select>
+              </label>
+            </div>
+            <label>Opening cash balance<input type="number" step="0.01" value={bizOpening} onChange={(e) => setBizOpening(e.target.value)} /></label>
+            <button className="btn btn--primary" type="submit" disabled={bizBusy}>
+              {bizBusy ? "Creating…" : "Create Business Workspace"}
+            </button>
+          </form>
+        </section>
+      )}
+
+      {showConsolidated && businesses.length > 0 && (
+        <>
+          <div className="stat-grid">
+            <StatCard label="Personal Net" value={fmtMinor(consolidated.personal.net, user?.currency)} tone="income" icon="wallet" />
+            <StatCard label="Business Profit" value={fmtMinor(consolidated.combined.businessProfit, user?.currency)} tone="net" icon="business" />
+            <StatCard label="Credit & Loans Due" value={fmtMinor(consolidated.combined.outstandingCredit, user?.currency)} tone="savings" icon="credit" />
+            <StatCard label="Combined Cash" value={fmtMinor(consolidated.combined.cash, user?.currency)} tone="projected" icon="trend" hint={`Overdue: ${fmtMinor(consolidated.combined.overdue, user?.currency)}`} />
+          </div>
+
+          <div className="two-col two-col--even">
+            <section className="panel">
+              <h2>Businesses ({consolidated.businesses.length})</h2>
+              <div className="biz-list">
+                {consolidated.businesses.map(({ business, summary }) => (
+                  <article key={business.id} className="biz-card">
+                    <div className="biz-card__head">
+                      <div>
+                        <h3>{business.name}</h3>
+                        <span className="muted-text">{business.kind} · {business.accounting || "accrual"}</span>
+                      </div>
+                      <button type="button" className="btn btn--primary btn--small" onClick={() => setSelectedWs(business.id)}>
+                        Open
+                      </button>
+                    </div>
+                    <div className="biz-card__metrics">
+                      <div><span>Revenue</span><b>{fmtMinor(summary.revenue, business.currency)}</b></div>
+                      <div><span>Cash in</span><b>{fmtMinor(summary.cashIn, business.currency)}</b></div>
+                      <div><span>Net profit</span><b>{fmtMinor(summary.netProfit, business.currency)}</b></div>
+                      <div><span>Receivables</span><b>{fmtMinor(summary.outstanding.totalMinor, business.currency)}</b></div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            <section className="panel">
+              <h2>Internal Workspace Transfers</h2>
+              <p className="muted" style={{ marginTop: 0, marginBottom: 14 }}>
+                Move funds between your personal account and a business without inflating sales revenue or profit.
+              </p>
+              <form className="tx-form" onSubmit={handleTransfer}>
+                <div className="tx-form__row">
+                  <label>From
+                    <Select value={trFrom} onChange={(e) => setTrFrom(e.target.value)} aria-label="Transfer from">
+                      <option value="personal">Personal Account</option>
+                      {businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </Select>
+                  </label>
+                  <label>To
+                    <Select value={trTo} onChange={(e) => setTrTo(e.target.value)} required placeholder="Choose workspace…" aria-label="Transfer to">
+                      <option value="">Choose workspace…</option>
+                      <option value="personal">Personal Account</option>
+                      {businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </Select>
+                  </label>
+                </div>
+                <div className="tx-form__row">
+                  <label>Amount<input type="number" step="0.01" min="0" value={trAmt} onChange={(e) => setTrAmt(e.target.value)} required /></label>
+                  <label>Note<input value={trNote} onChange={(e) => setTrNote(e.target.value)} placeholder="Owner capital / drawings" /></label>
+                </div>
+                <button className="btn btn--primary" type="submit" disabled={trBusy}>
+                  {trBusy ? "Recording…" : "Record Transfer"}
+                </button>
+              </form>
+            </section>
+          </div>
+        </>
+      )}
+
+      {!showConsolidated && bizView && (
+        <>
+          <div style={{ marginBottom: 20 }}>
+            <SegmentedTabs
+              label="Business modules"
+              value={tab}
+              onChange={setTab}
+              options={[
+                ["overview", "Overview"],
+                ["sales", `Sales (${bizView.salesRows.length})`],
+                ["expenses", `Expenses (${bizView.data.expenses.length})`],
+                ["customers", `Customers (${bizView.custRows.length})`],
+                ["credit", `Credit & Loans (${bizView.obRows.length})`],
+              ]}
+            />
+          </div>
+
+          {tab === "overview" && (
+            <>
+              <div className="stat-grid">
+                <StatCard label="Sales Revenue" value={mf(bizView.summary.revenue)} tone="income" icon="arrowDown" changePct={bizView.summary.changes.revenue.changePct} compare="previous period" />
+                <StatCard label="Net Profit" value={mf(bizView.summary.netProfit)} tone="net" icon="wallet" hint={`Gross profit: ${mf(bizView.summary.grossProfit)}`} />
+                <StatCard label="Cash Collected" value={mf(bizView.summary.cashIn)} tone="projected" icon="trend" hint={`Cash balance: ${mf(bizView.summary.cashPosition)}`} />
+                <StatCard label="Credit & Loans Due" value={mf(bizView.summary.outstanding.totalMinor)} tone="savings" icon="credit" hint={`Overdue: ${mf(bizView.summary.overdue.minor)}`} />
+              </div>
+
+              <div className="two-col two-col--even">
+                <section className="panel">
+                  <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                    <h2 style={{ marginBottom: 0 }}>Revenue, Expenses &amp; Cash Flow</h2>
+                    <div className="chart-legend" aria-hidden="true">
+                      <span><i className="chart-legend__dot" style={{ background: "#4f46e5" }} />Sales</span>
+                      <span><i className="chart-legend__dot" style={{ background: palette.income }} />Cash</span>
+                      <span><i className="chart-legend__dot" style={{ background: palette.expense }} />Expenses</span>
+                    </div>
+                  </div>
+                  <div className="chart-wrap">
+                    <ResponsiveContainer>
+                      <BarChart data={bizView.summary.series} margin={{ left: -4, right: 8, top: 8, bottom: 2 }} barGap={4}>
+                        <defs>
+                          <linearGradient id="bizSalesGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#6366f1" />
+                            <stop offset="100%" stopColor="#393185" />
+                          </linearGradient>
+                          <linearGradient id="bizCashGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#22c55e" />
+                            <stop offset="100%" stopColor="#15803d" />
+                          </linearGradient>
+                          <linearGradient id="bizExpGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#f87171" />
+                            <stop offset="100%" stopColor="#dc2626" />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid stroke={palette.grid} strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="label" stroke={palette.axis} fontSize={11} tickLine={false} axisLine={false} />
+                        <YAxis stroke={palette.axis} fontSize={11} width={48} tickLine={false} axisLine={false} tickFormatter={kfmt} />
+                        <Tooltip cursor={{ fill: palette.cursor }} content={<ChartTooltip formatter={mf} />} />
+                        <Bar dataKey="revenue" name="Sales" fill="url(#bizSalesGrad)" radius={[6, 6, 0, 0]} maxBarSize={20} isAnimationActive={false} />
+                        <Bar dataKey="cash" name="Cash Collected" fill="url(#bizCashGrad)" radius={[6, 6, 0, 0]} maxBarSize={20} isAnimationActive={false} />
+                        <Bar dataKey="expenses" name="Expenses" fill="url(#bizExpGrad)" radius={[6, 6, 0, 0]} maxBarSize={20} isAnimationActive={false} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </section>
+
+                <section className="panel">
+                  <h2>Payment Channels &amp; Receivables</h2>
+                  {bizView.summary.byChannel.length === 0 ? (
+                    <EmptyState icon="credit" title="No payments collected yet">Record a sale or repayment to see channel totals.</EmptyState>
+                  ) : (
+                    <ul className="highlights">
+                      {bizView.summary.byChannel.map((c) => (
+                        <li key={c.channel}>
+                          <span>{c.channel} ({c.count})</span>
+                          <b>{mf(c.amountMinor)} <small>{c.pct}%</small></b>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <h3 className="subhead">Credit &amp; Loan Aging</h3>
+                  <ul className="highlights">
+                    {bizView.aging.map((b) => (
+                      <li key={b.id}>
+                        <span>{b.label} ({b.count})</span>
+                        <b>{mf(b.minor)}</b>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </div>
+            </>
+          )}
+
+          {tab === "sales" && (
+            <div className="two-col">
+              <section className="panel">
+                <h2>Record Sale</h2>
+                <form className="tx-form" onSubmit={handleAddSale}>
+                  <label>Item / service sold<input value={sTitle} onChange={(e) => setSTitle(e.target.value)} placeholder="e.g. 50GB Data Reseller Pack / Printer" required /></label>
+                  <div className="tx-form__row">
+                    <label>Quantity<input type="number" step="0.01" min="0.01" value={sQty} onChange={(e) => setSQty(e.target.value)} required /></label>
+                    <label>Unit price<input type="number" step="0.01" min="0" value={sUnitPrice} onChange={(e) => setSUnitPrice(e.target.value)} required /></label>
+                  </div>
+                  <div className="tx-form__row">
+                    <label>Cost / COGS (optional)<input type="number" step="0.01" min="0" value={sCost} onChange={(e) => setSCost(e.target.value)} placeholder="0" /></label>
+                    <label>Date<input type="date" value={sDate} onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setSDate(nextDate);
+                      if (sDueDate && nextDate && sDueDate < nextDate) {
+                        setSDueDate(nextDate);
+                      }
+                    }} required /></label>
+                  </div>
+                  <label>Customer {sPaidMode === "credit" ? "(required for credit)" : "(optional)"}
+                    <Select value={sCustomerId} onChange={(e) => setSCustomerId(e.target.value)} required={sPaidMode === "credit"} placeholder="Walk-in customer" aria-label="Sale customer">
+                      <option value="">Walk-in customer</option>
+                      {bizView.custRows.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </Select>
+                  </label>
+
+                  <div className="tx-form__type">
+                    {[["full", "Paid in full"], ["credit", "Part-paid / Credit"], ["split", "Split channels"]].map(([id, lbl]) => (
+                      <button key={id} type="button" className={`chip ${sPaidMode === id ? "chip--active" : ""}`} onClick={() => setSPaidMode(id)}>
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {sPaidMode === "full" && (
+                    <label>Payment channel
+                      <Select value={sChannel} onChange={(e) => setSChannel(e.target.value)} aria-label="Payment channel">
+                        {bizView.channels.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </Select>
+                    </label>
+                  )}
+
+                  {sPaidMode === "credit" && (
+                    <div className="tx-form__row">
+                      <label>Amount paid now<input type="number" step="0.01" min="0" value={sPaidAmount} onChange={(e) => setSPaidAmount(e.target.value)} placeholder="0" /></label>
+                      <label>Balance due date<input type="date" value={sDueDate} min={sDate || undefined} onChange={(e) => { setSDueDate(e.target.value); setSFormError(""); }} onInvalid={(e) => { if (sDueDate && sDate && sDueDate < sDate) { e.preventDefault(); setSFormError("The due date cannot be earlier than the transaction date. Please select the transaction date or a future date."); } }} required /></label>
+                    </div>
+                  )}
+
+                  {sPaidMode === "split" && (
+                    <div className="split-box">
+                      {splitRows.map((row, idx) => (
+                        <div key={idx} className="tx-form__row" style={{ marginBottom: 8 }}>
+                          <Select
+                            value={row.channel}
+                            onChange={(e) => setSplitRows((prev) => prev.map((r, i) => (i === idx ? { ...r, channel: e.target.value } : r)))}
+                            aria-label={`Split payment channel ${idx + 1}`}
+                          >
+                            {bizView.channels.map((c) => <option key={c} value={c}>{c}</option>)}
+                          </Select>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="Amount"
+                            value={row.amount}
+                            onChange={(e) => setSplitRows((prev) => prev.map((r, i) => (i === idx ? { ...r, amount: e.target.value } : r)))}
+                          />
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        onClick={() => setSplitRows((p) => [...p, { channel: "POS", amount: "" }])}
+                      >
+                        + Add split channel
+                      </button>
+                    </div>
+                  )}
+
+                  {sFormError && <p className="form-error" role="alert">{sFormError}</p>}
+                  <button className="btn btn--primary" type="submit" disabled={saleBusy}>
+                    {saleBusy ? "Saving…" : "Save Sale"}
+                  </button>
+                </form>
+              </section>
+
+              <section className="panel">
+                <h2>Sales Ledger</h2>
+                {bizView.salesRows.length === 0 ? (
+                  <EmptyState icon="business" title="No sales recorded yet">Log cash, transfer, POS, or credit sales on the left.</EmptyState>
+                ) : (
+                  <ul className="ledger-list">
+                    {bizView.salesRows.map((s) => (
+                      <li key={s.id} className="ledger-row">
+                        <div>
+                          <strong>{s.title}</strong>
+                          <span className="muted-text">
+                            {new Date(s.date).toLocaleDateString()} · Qty {s.quantity} · {s.reference}
+                            {s.customerId && (
+                              <>
+                                {" · "}
+                                <Link to={`/business/${activeBusiness.id}/customers/${s.customerId}`} className="link-inline">
+                                  {bizView.custRows.find((c) => c.id === s.customerId)?.name || "Customer"}
+                                </Link>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="ledger-row__right">
+                          <span className={`pill pill--${s.status === "paid" ? "ok" : s.status === "cancelled" ? "over" : "warn"}`}>
+                            {s.status}
+                          </span>
+                          <b>{mf(s.totalMinor)}</b>
+                          {s.balanceMinor > 0 && <small className="text-neg">Bal: {mf(s.balanceMinor)}</small>}
+                          {!s.cancelled && (
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--small"
+                              onClick={async () => {
+                                try {
+                                  await cancelSale(activeBusiness, s.id, "Cancelled from ledger");
+                                  toast.info("Sale cancelled");
+                                } catch (err) {
+                                  toast.error(err.message);
+                                }
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          )}
+
+          {tab === "expenses" && (
+            <div className="two-col">
+              <section className="panel">
+                <h2>Record Business Expense</h2>
+                {bizView.dueRec.length > 0 && (
+                  <div className="nl-box" style={{ marginBottom: 14 }}>
+                    <strong className="nl-box__title">{bizView.dueRec.length} recurring expense(s) due</strong>
+                    {bizView.dueRec.map((d) => (
+                      <div key={d.template.id} className="nl-box__preview">
+                        <span>{d.template.title} ({mf(d.template.amountMinor)})</span>
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--small"
+                          onClick={async () => {
+                            await recordRecurringDue(activeBusiness, d);
+                            toast.success(`Logged ${d.template.title}`);
+                          }}
+                        >
+                          Log now
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <form className="tx-form" onSubmit={handleAddExpense}>
+                  <label>Description<input value={eTitle} onChange={(e) => setETitle(e.target.value)} placeholder="e.g. Shop rent, Diesel, Staff wages" required /></label>
+                  <div className="tx-form__row">
+                    <label>Amount<input type="number" step="0.01" min="0" value={eAmt} onChange={(e) => setEAmt(e.target.value)} required /></label>
+                    <label>Date<input type="date" value={eDate} onChange={(e) => setEDate(e.target.value)} required /></label>
+                  </div>
+                  <div className="tx-form__row">
+                    <label>Category
+                      <Select value={eCatId} onChange={(e) => setECatId(e.target.value)} aria-label="Business expense category">
+                        <option value="">Uncategorised</option>
+                        {bizView.bizCats.filter((c) => c.type === "expense").map((c) => (
+                          <option key={c.id} value={c.id} data-color={c.color}>{c.name}</option>
+                        ))}
+                      </Select>
+                    </label>
+                    <label>Channel
+                      <Select value={eChannel} onChange={(e) => setEChannel(e.target.value)} aria-label="Business expense channel">
+                        {bizView.channels.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </Select>
+                    </label>
+                  </div>
+                  <div className="tx-form__row">
+                    <label>Supplier (optional)<input value={eSupplier} onChange={(e) => setESupplier(e.target.value)} /></label>
+                    <label>Recurring
+                      <Select value={eRecurring} onChange={(e) => setERecurring(e.target.value)} aria-label="Recurring schedule">
+                        <option value="none">One-time</option>
+                        <option value="weekly">Weekly</option>
+                        <option value="monthly">Monthly</option>
+                        <option value="yearly">Yearly</option>
+                      </Select>
+                    </label>
+                  </div>
+                  <button className="btn btn--primary" type="submit" disabled={expBusy}>
+                    {expBusy ? "Saving…" : "Save Business Expense"}
+                  </button>
+                </form>
+              </section>
+
+              <section className="panel">
+                <h2>Expense History</h2>
+                {bizView.data.expenses.length === 0 ? (
+                  <EmptyState icon="transactions" title="No business expenses yet">Record rent, inventory, utilities, or logistics costs.</EmptyState>
+                ) : (
+                  <ul className="ledger-list">
+                    {bizView.data.expenses.map((ex) => (
+                      <li key={ex.id} className="ledger-row">
+                        <div>
+                          <strong>{ex.title}</strong>
+                          <span className="muted-text">
+                            {new Date(ex.date).toLocaleDateString()} · {ex.channel || "Cash"}
+                            {ex.supplier ? ` · ${ex.supplier}` : ""}
+                            {ex.recurring && ex.recurring !== "none" ? ` · Repeats ${ex.recurring}` : ""}
+                          </span>
+                        </div>
+                        <div className="ledger-row__right">
+                          <b className="text-neg">-{mf(ex.amountMinor)}</b>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+          )}
+
+          {tab === "customers" && (
+            <CustomerDirectoryPanel
+              business={activeBusiness}
+              custRows={bizView.custRows}
+              summary={bizView.custSummary}
+              onAddCustomer={(input) => addCustomer(activeBusiness, input)}
+              onImportCustomers={(batch) => importCustomersBatch(activeBusiness, batch)}
+            />
+          )}
+
+          {tab === "credit" && (
+            <>
+              <div className="two-col two-col--even">
+                <section className="panel">
+                  <h2>Add Customer</h2>
+                  <form className="tx-form" onSubmit={handleAddCustomer}>
+                    <label>Customer name<input value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Full or business name" required /></label>
+                    <div className="tx-form__row">
+                      <label>Phone (WhatsApp)<input value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="+2348012345678" /></label>
+                      <label>Email<input type="email" value={cEmail} onChange={(e) => setCEmail(e.target.value)} /></label>
+                    </div>
+                    <label>Address / Notes<input value={cAddress} onChange={(e) => setCAddress(e.target.value)} /></label>
+                    <button className="btn btn--primary" type="submit" disabled={custBusy}>
+                      {custBusy ? "Saving…" : "Save Customer"}
+                    </button>
+                  </form>
+                </section>
+
+                <section className="panel">
+                  <h2>Issue Cash Loan / Credit Facility</h2>
+                  <form className="tx-form" onSubmit={handleAddLoan}>
+                    <label>Customer
+                      <Select value={lCustId} onChange={(e) => setLCustId(e.target.value)} required placeholder="Choose customer…" aria-label="Loan customer">
+                        <option value="">Choose customer…</option>
+                        {bizView.custRows.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </Select>
+                    </label>
+                    <div className="tx-form__row">
+                      <label>Principal amount<input type="number" step="0.01" min="0" value={lPrincipal} onChange={(e) => setLPrincipal(e.target.value)} required /></label>
+                      <label>Flat interest (%)<input type="number" step="0.1" min="0" value={lRate} onChange={(e) => setLRate(e.target.value)} /></label>
+                    </div>
+                    <div className="tx-form__row">
+                      <label>Loan date<input type="date" value={lIssuedDate} onChange={(e) => {
+                        const nextIssued = e.target.value;
+                        setLIssuedDate(nextIssued);
+                        if (lDueDate && nextIssued && lDueDate < nextIssued) {
+                          setLDueDate(nextIssued);
+                        }
+                      }} required /></label>
+                      <label>Repayment due date<input type="date" value={lDueDate} min={lIssuedDate || undefined} onChange={(e) => { setLDueDate(e.target.value); setLFormError(""); }} onInvalid={(e) => { if (lDueDate && lIssuedDate && lDueDate < lIssuedDate) { e.preventDefault(); setLFormError("The due date cannot be earlier than the transaction date. Please select the transaction date or a future date."); } }} required /></label>
+                    </div>
+                    <div className="tx-form__row">
+                      <label>Schedule
+                        <Select value={lFreq} onChange={(e) => setLFreq(e.target.value)} aria-label="Loan repayment schedule">
+                          <option value="one_time">One-time</option>
+                          <option value="weekly">Weekly</option>
+                          <option value="monthly">Monthly</option>
+                        </Select>
+                      </label>
+                      <label>Notes (optional)<input value={lNotes} onChange={(e) => setLNotes(e.target.value)} placeholder="Purpose or terms" /></label>
+                    </div>
+                    {lFreq !== "one_time" && (
+                      <label>Number of instalments<input type="number" min="2" value={lInstallments} onChange={(e) => setLInstallments(e.target.value)} /></label>
+                    )}
+                    {lFormError && <p className="form-error" role="alert">{lFormError}</p>}
+                    <button className="btn btn--primary" type="submit" disabled={loanBusy}>
+                      {loanBusy ? "Recording…" : "Record Cash Loan"}
+                    </button>
+                  </form>
+                </section>
+              </div>
+
+              <section className="panel" style={{ marginTop: 24 }}>
+                <h2>Credit Sales &amp; Loans ({bizView.obRows.length})</h2>
+                {bizView.obRows.length === 0 ? (
+                  <EmptyState icon="credit" title="No active credit or loans">Part-paid credit sales and cash loans appear here with repayment tracking.</EmptyState>
+                ) : (
+                  <div className="ob-list">
+                    {bizView.obRows.map((ob) => (
+                      <article key={ob.id} className="ob-card">
+                        <div className="ob-card__head">
+                          <div>
+                            <strong>
+                              {ob.customer ? (
+                                <Link to={`/business/${activeBusiness.id}/customers/${ob.customer.id}`} className="link-inline">
+                                  {ob.customer.name}
+                                </Link>
+                              ) : (
+                                "Customer"
+                              )}{" "}
+                              — {ob.kind === "cash_loan" ? "Cash Loan" : `Credit Sale (${ob.sale?.title || ""})`}
+                            </strong>
+                            <span className="muted-text">
+                              Issued {new Date(ob.issuedDate).toLocaleDateString()} · Due {new Date(ob.dueDate).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <span className={`pill pill--${ob.status === "paid" ? "ok" : ob.status === "overdue" || ob.status === "cancelled" ? "over" : "warn"}`}>
+                            {ob.label}
+                          </span>
+                        </div>
+
+                        <div className="ob-card__nums">
+                          <span>Total due: <b>{mf(ob.totalDueMinor)}</b></span>
+                          <span>Repaid: <b>{mf(ob.repaidMinor)}</b></span>
+                          <span>Outstanding: <b className={ob.outstandingMinor > 0 ? "text-neg" : ""}>{mf(ob.outstandingMinor)}</b></span>
+                        </div>
+
+                        {ob.status !== "paid" && ob.status !== "cancelled" && (
+                          <div className="ob-card__actions">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              placeholder="Repay amount"
+                              value={repayAmt[ob.id] || ""}
+                              onChange={(e) => setRepayAmt((p) => ({ ...p, [ob.id]: e.target.value }))}
+                            />
+                            <Select
+                              value={repayChan[ob.id] || "Cash"}
+                              onChange={(e) => setRepayChan((p) => ({ ...p, [ob.id]: e.target.value }))}
+                              aria-label="Repayment channel"
+                            >
+                              {bizView.channels.map((c) => <option key={c} value={c}>{c}</option>)}
+                            </Select>
+                            <button
+                              type="button"
+                              className="btn btn--primary btn--small"
+                              disabled={repayBusyId === ob.id}
+                              onClick={() => handleRepay(ob)}
+                            >
+                              {repayBusyId === ob.id ? "Saving…" : "Record Repayment"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--small"
+                              onClick={() => setRepayAmt((p) => ({ ...p, [ob.id]: String(ob.outstandingMinor / 100) }))}
+                            >
+                              Fill Full
+                            </button>
+                            <button type="button" className="btn btn--ghost btn--small" onClick={() => openReminder(ob)}>
+                              <Icon name="whatsapp" size={14} /> Reminder
+                            </button>
+                            {ob.repaidMinor === 0 && (
+                              <button
+                                type="button"
+                                className="btn btn--ghost btn--small"
+                                onClick={async () => {
+                                  try {
+                                    await cancelObligation(activeBusiness, ob.id, "Cancelled by owner");
+                                    toast.info("Obligation cancelled");
+                                  } catch (err) {
+                                    toast.error(err.message);
+                                  }
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {ob.payments.length > 0 && (
+                          <div className="ob-payments">
+                            {ob.payments.map((p) => (
+                              <div key={p.id} className="ob-payment-row">
+                                <span>
+                                  {new Date(p.date).toLocaleDateString()} · {p.channel || "Cash"} · {p.reference}
+                                  {p.reversalOf ? " (Reversal)" : ""}
+                                </span>
+                                <div className="ob-payment-row__right">
+                                  <b>{mf(p.amountMinor)}</b>
+                                  {!p.reversalOf && !ob.payments.some((x) => x.reversalOf === p.id) && (
+                                    <button
+                                      type="button"
+                                      className="btn btn--ghost btn--small"
+                                      onClick={async () => {
+                                        try {
+                                          await reversePayment(activeBusiness, p.id, "Reversed from ledger");
+                                          toast.info(`Reversed ${p.reference}`);
+                                        } catch (err) {
+                                          toast.error(err.message);
+                                        }
+                                      }}
+                                    >
+                                      Reverse
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </>
+      )}
+
+      {reminderPreview && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setReminderPreview(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">Owner review required</p>
+                <h2 style={{ margin: 0 }}>Payment Reminder Preview</h2>
+              </div>
+              <button type="button" className="btn btn--ghost btn--small" onClick={() => setReminderPreview(null)}>
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <textarea
+              className="reminder-textarea"
+              rows={5}
+              value={reminderPreview.text}
+              onChange={(e) => setReminderPreview((p) => ({ ...p, text: e.target.value }))}
+            />
+            <div className="modal-card__foot" style={{ gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(reminderPreview.text);
+                    toast.success("Reminder copied to clipboard");
+                  } catch {
+                    toast.error("Copy failed — copy the text manually.");
+                  }
+                }}
+              >
+                Copy Message
+              </button>
+              {reminderPreview.waUrl && (
+                <a
+                  href={reminderPreview.waUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn--primary btn--small"
+                  onClick={() =>
+                    logReminder({
+                      businessId: activeBusiness.id,
+                      obligationId: reminderPreview.ob.id,
+                      customerId: reminderPreview.ob.customerId,
+                      kind: reminderPreview.kind,
+                      channel: "whatsapp",
+                      message: reminderPreview.text,
+                    })
+                  }
+                >
+                  <Icon name="whatsapp" size={14} /> Open in WhatsApp
+                </a>
+              )}
+              {reminderPreview.mailUrl && (
+                <a
+                  href={reminderPreview.mailUrl}
+                  className="btn btn--ghost btn--small"
+                  onClick={() =>
+                    logReminder({
+                      businessId: activeBusiness.id,
+                      obligationId: reminderPreview.ob.id,
+                      customerId: reminderPreview.ob.customerId,
+                      kind: reminderPreview.kind,
+                      channel: "email",
+                      message: reminderPreview.text,
+                    })
+                  }
+                >
+                  Open Email
+                </a>
+              )}
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                onClick={async () => {
+                  await logReminder({
+                    businessId: activeBusiness.id,
+                    obligationId: reminderPreview.ob.id,
+                    customerId: reminderPreview.ob.customerId,
+                    kind: reminderPreview.kind,
+                    channel: "manual",
+                    message: reminderPreview.text,
+                  });
+                  toast.success("Reminder logged to history");
+                  setReminderPreview(null);
+                }}
+              >
+                Log Only
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function yyyymmdd(iso) {
+  return new Date(iso).getTime() || 0;
+}
