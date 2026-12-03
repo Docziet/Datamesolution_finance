@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   businessSummary,
+  calculateFinancialPosition,
   customerDirectorySummary,
   customerLedgerEntries,
   customerState,
+  generalOverview,
 } from "./business.js";
+import { resolvePeriod } from "./periods.js";
 import { buildCustomer, buildLoan, buildPayment, buildReversal, buildSale } from "./ops.js";
 import { renderCustomerReminder } from "./reminders.js";
 import { validateRecord } from "./schema.js";
@@ -336,4 +339,55 @@ test("renderCustomerReminder supports total balance or single obligation and blo
   });
   assert.equal(allowedAgain.ok, true);
   assert.equal(allowedAgain.amountMinor, 4_500_000);
+});
+
+test("calculateFinancialPosition separates multi-currency accounts and excludes internal transfers from net worth and P&L", () => {
+  const now = new Date("2026-11-26T12:00:00.000Z");
+  const period = resolvePeriod("this_month", now);
+  const bizNgn = {
+    id: "biz-ngn-01",
+    name: "Local Shop",
+    kind: "Retail",
+    currency: "NGN",
+    accounting: "accrual",
+    openingBalanceMinor: 1_000_000, // ₦10,000 opening cash
+    deleted: 0,
+  };
+  const bizUsd = {
+    id: "biz-usd-01",
+    name: "USD Export Desk",
+    kind: "Services",
+    currency: "USD",
+    accounting: "accrual",
+    openingBalanceMinor: 50_000, // $500 opening cash
+    deleted: 0,
+  };
+  const personalTx = [
+    { id: "ptx-1", type: "income", amount: 80_000, amountMinor: 8_000_000, date: "2026-11-05T10:00:00.000Z", deleted: 0 },
+  ];
+  // Transfer ₦30,000 from Personal -> Local Shop (NGN)
+  const transfers = [
+    { id: "tr-1", fromWorkspace: "personal", toWorkspace: "biz-ngn-01", amountMinor: 3_000_000, date: "2026-11-10T10:00:00.000Z", deleted: 0 },
+  ];
+
+  const ov = generalOverview({
+    personalTx,
+    businesses: [bizNgn, bizUsd],
+    tables: { transfers },
+    period,
+    now,
+    userCurrency: "NGN",
+  });
+
+  // Personal income & business profit remain uninflated by internal transfer
+  assert.equal(ov.personal.income, 8_000_000);
+  assert.equal(ov.personal.balance, 5_000_000); // ₦80k - ₦30k = ₦50k
+  assert.equal(ov.combined.businessProfit, 0);
+  // NGN Cash = ₦50k personal + (₦10k opening + ₦30k transfer) business = ₦90k (USD $500 NOT blindly summed into NGN!)
+  assert.equal(ov.combined.cash, 9_000_000);
+  assert.equal(ov.hasMixedCurrencies, true);
+  assert.deepEqual(ov.currencies.sort(), ["NGN", "USD"]);
+  assert.equal(ov.position.byCurrency.NGN.assets.totalOwnCashMinor, 9_000_000);
+  assert.equal(ov.position.byCurrency.USD.assets.totalOwnCashMinor, 50_000);
+  assert.equal(ov.position.reconciliationCheckMinor, 0);
 });

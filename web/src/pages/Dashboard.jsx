@@ -1,14 +1,25 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ComposedChart, Area, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
+import {
+  BarChart,
+  Bar,
+  ComposedChart,
+  Area,
+  Line,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ResponsiveContainer,
+  CartesianGrid,
+} from "recharts";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useInstall } from "../context/InstallContext.jsx";
 import { useData } from "../lib/store.jsx";
 import { detectAnomalies, forecastMonth, generateInsights, healthScore } from "../lib/ai/insights.js";
 import { buildDashboardOverview } from "../../../shared/overview.js";
-import { resolvePeriod } from "../../../shared/periods.js";
+import { buildHistoryPeriodOptions, resolvePeriod } from "../../../shared/periods.js";
 import { fmtMinor } from "../../../shared/money.js";
-import StatCard from "../components/StatCard.jsx";
+import { toInputDate } from "../lib/dates.js";
 import Select from "../components/Select.jsx";
 import TransactionForm from "../components/TransactionForm.jsx";
 import HealthRing from "../components/HealthRing.jsx";
@@ -47,7 +58,28 @@ export default function Dashboard() {
   const [nowAnchor] = useState(() => new Date());
   const [scope, setScope] = useState("personal"); // "personal" | "combined" | "business:<id>"
   const [periodId, setPeriodId] = useState("this_month");
+  const [customFrom, setCustomFrom] = useState(() => toInputDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
+  const [customTo, setCustomTo] = useState(() => toInputDate(new Date()));
   const [presetType, setPresetType] = useState(null);
+
+  const periodOptions = useMemo(() => {
+    const dates = [
+      ...txs.map((t) => t.date),
+      ...(tables.sales || []).map((s) => s.date),
+      ...(tables.biz_expenses || []).map((e) => e.date),
+      ...personalObligations.map((o) => o.issuedDate),
+      ...projectEntries.map((e) => e.date),
+    ];
+    return buildHistoryPeriodOptions(dates, {
+      now: nowAnchor,
+      includeAllTime: true,
+      includeCustom: true,
+      extraPresets: [
+        { id: "last_30", label: "Last 30 days" },
+        { id: "this_quarter", label: "This quarter" },
+      ],
+    });
+  }, [txs, tables.sales, tables.biz_expenses, personalObligations, projectEntries, nowAnchor]);
 
   const effectiveScope = useMemo(() => {
     if (scope === "combined" && businesses.length === 0) return "personal";
@@ -58,12 +90,16 @@ export default function Dashboard() {
     return scope;
   }, [scope, businesses]);
 
-  const period = useMemo(() => resolvePeriod(periodId, nowAnchor), [periodId, nowAnchor]);
+  const period = useMemo(
+    () => resolvePeriod(periodId, nowAnchor, { from: customFrom, to: customTo }),
+    [periodId, nowAnchor, customFrom, customTo]
+  );
 
   const overview = useMemo(
     () =>
       buildDashboardOverview({
         scope: effectiveScope,
+        userCurrency: user?.currency || "NGN",
         period,
         transactions: txs,
         categories,
@@ -78,6 +114,7 @@ export default function Dashboard() {
       }),
     [
       effectiveScope,
+      user?.currency,
       period,
       txs,
       categories,
@@ -118,6 +155,7 @@ export default function Dashboard() {
 
   const activeCurrency = overview.currency || user?.currency || "NGN";
   const mf = (m) => fmtMinor(m, activeCurrency);
+  const chartFmt = (val) => fmtMinor(Math.round((Number(val) || 0) * 100), activeCurrency);
   const cat = (id) => categories.find((c) => c.id === id);
   const allAlerts = [...overview.alerts, ...analytics.anomalies];
 
@@ -144,6 +182,12 @@ export default function Dashboard() {
 
   const m = overview.metrics;
   const bSum = overview.budgetSummary?.summary || null;
+  const rec = overview.customerReceivablesSummary;
+  const eightWeekHasActivity = overview.eightWeekTrend.some(
+    (w) => w.incomeMinor > 0 || w.expenseMinor > 0
+  );
+  const topCatSummary = overview.topCategoriesSummary;
+  const topCats = topCatSummary?.items || [];
 
   return (
     <div className="page">
@@ -174,12 +218,30 @@ export default function Dashboard() {
             onChange={(e) => setPeriodId(e.target.value)}
             aria-label="Dashboard reporting period"
           >
-            <option value="this_week">This week</option>
-            <option value="this_month">This month</option>
-            <option value="last_30">Last 30 days</option>
-            <option value="this_quarter">This quarter</option>
-            <option value="this_year">This year</option>
+            {periodOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>{opt.label}</option>
+            ))}
           </Select>
+          {periodId === "custom" && (
+            <div className="filters__dates">
+              <input
+                type="date"
+                className="filters__date"
+                aria-label="Dashboard from date"
+                value={customFrom}
+                max={customTo || undefined}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
+              <input
+                type="date"
+                className="filters__date"
+                aria-label="Dashboard to date"
+                value={customTo}
+                min={customFrom || undefined}
+                onChange={(e) => setCustomTo(e.target.value)}
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -214,6 +276,15 @@ export default function Dashboard() {
               <b>{mf(m.netCashFlowMinor)}</b>
             </span>
           </div>
+          {overview.scopeType === "personal" && (
+            <p className="hero__sub" style={{ marginTop: 12 }}>
+              <span>
+                {overview.personalPeriod.txCount} personal transaction
+                {overview.personalPeriod.txCount === 1 ? "" : "s"} in {overview.periodLabel}
+              </span>
+              <span>Excludes business entries, own-account transfers &amp; loan principal</span>
+            </p>
+          )}
         </div>
         <div className="hero__actions">
           <button
@@ -223,6 +294,9 @@ export default function Dashboard() {
           >
             <Icon name="plus" size={18} stroke={2.6} /> Add transaction
           </button>
+          <Link className="btn btn--ghost-dark btn--lg" to="/transactions">
+            <Icon name="wallet" size={18} /> Personal Ledger
+          </Link>
           <Link className="btn btn--ghost-dark btn--lg" to="/business">
             <Icon name="business" size={18} /> Business Hub
           </Link>
@@ -240,6 +314,48 @@ export default function Dashboard() {
           )}
         </div>
       </section>
+
+      {rec && rec.businessCount > 0 && (
+        <section className="dash-receivables-bar" aria-label="Customer receivables summary">
+          <div className="dash-receivables-bar__main">
+            <span className="dash-receivables-bar__icon" aria-hidden="true">
+              <Icon name="credit" size={16} />
+            </span>
+            <div className="dash-receivables-bar__copy">
+              <span className="dash-receivables-bar__title">
+                Customer Receivables
+                {overview.scopeType === "business" && overview.business
+                  ? ` · ${overview.business.name}`
+                  : ""}
+              </span>
+              <div className="dash-receivables-bar__figures">
+                <span>
+                  Outstanding:{" "}
+                  <strong>{fmtMinor(rec.totalOutstandingMinor, rec.currency)}</strong>
+                </span>
+                {rec.overdueMinor > 0 && (
+                  <span className="dash-receivables-bar__overdue">
+                    Overdue: <strong>{fmtMinor(rec.overdueMinor, rec.currency)}</strong>
+                  </span>
+                )}
+                {rec.openCustomerCount > 0 && (
+                  <span className="muted-text">
+                    {rec.openCustomerCount} customer{rec.openCustomerCount === 1 ? "" : "s"} owing
+                  </span>
+                )}
+                {rec.otherCurrencies.map((oc) => (
+                  <span key={oc.currency} className="muted-text">
+                    +{fmtMinor(oc.totalOutstandingMinor, oc.currency)} ({oc.currency})
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          <Link to={rec.targetTo} className="btn btn--ghost btn--small dash-receivables-bar__link">
+            View receivables <Icon name="chevronRight" size={14} />
+          </Link>
+        </section>
+      )}
 
       <section className="quick-actions" aria-label="Quick financial actions">
         <button type="button" className="btn btn--ghost btn--small" onClick={() => startPersonalQuickEntry("income")}>
@@ -271,74 +387,128 @@ export default function Dashboard() {
         </Link>
       </section>
 
-      <div className="stat-grid">
-        <StatCard
-          label={
-            overview.scopeType === "business"
-              ? `Revenue (${overview.periodLabel})`
-              : overview.scopeType === "combined"
-                ? `Combined Income (${overview.periodLabel})`
-                : `Personal Income (${overview.periodLabel})`
-          }
-          value={mf(m.incomeMinor)}
-          tone="income"
-          icon="arrowDown"
-          hint={
-            overview.scopeType === "business"
-              ? `${overview.businessSummary.salesCount} sale(s)`
-              : overview.scopeType === "combined"
-                ? `${overview.personalPeriod.txCount} personal · ${overview.combinedOverview.businesses.reduce((s, b) => s + b.summary.salesCount, 0)} biz sale(s)`
-                : `${overview.personalPeriod.txCount} personal tx(s)`
-          }
-        />
-        <StatCard
-          label={
-            overview.scopeType === "business"
-              ? `Business Expenses (${overview.periodLabel})`
-              : overview.scopeType === "combined"
-                ? `Combined Expenses (${overview.periodLabel})`
-                : `Personal Expenses (${overview.periodLabel})`
-          }
-          value={mf(m.expenseMinor)}
-          tone="expense"
-          icon="arrowUp"
-          hint={
-            bSum && bSum.budgetCount > 0
-              ? `Monthly budget: ${bSum.pctConsumedRounded}% used`
-              : undefined
-          }
-        />
-        <StatCard
-          label={overview.scopeType === "business" ? "Net Profit" : "Net Cash Flow"}
-          value={mf(overview.scopeType === "business" ? m.netProfitMinor : m.netCashFlowMinor)}
-          tone="net"
-          icon="wallet"
-          hint={
-            overview.scopeType === "business"
-              ? `Accounting: ${overview.business.accounting || "accrual"}`
-              : overview.personalPeriod.savingsRate != null
-                ? `${Math.round(overview.personalPeriod.savingsRate * 100)}% of income kept`
-                : undefined
-          }
-        />
-        <StatCard
-          label={
-            overview.scopeType === "business"
-              ? "Customer Receivables"
-              : "Receivables & Liabilities"
-          }
-          value={mf(m.receivablesMinor)}
-          tone={m.overdueReceivablesMinor > 0 || m.liabilitiesMinor > 0 ? "savings" : "projected"}
-          icon="credit"
-          hint={
-            overview.scopeType === "business"
-              ? `Overdue: ${mf(m.overdueReceivablesMinor)}`
-              : `Owe: ${mf(m.liabilitiesMinor)} · Reimb: ${mf(m.reimbursementsMinor)}`
-          }
-        />
+      <div className="two-col two-col--even" style={{ marginTop: 0, marginBottom: 24 }}>
+        <section className="panel" aria-label="Eight-week financial trend">
+          <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+            <div>
+              <h2 style={{ marginBottom: 2 }}>8-week trend</h2>
+              <p className="muted" style={{ margin: 0 }}>{overview.scopeLabel}</p>
+            </div>
+            {eightWeekHasActivity && (
+              <div className="chart-legend" aria-hidden="true">
+                <span>
+                  <i className="chart-legend__dot" style={{ background: palette.income }} />
+                  {overview.scopeType === "business" ? "Revenue" : "Income"}
+                </span>
+                <span>
+                  <i className="chart-legend__dot" style={{ background: palette.expense }} />
+                  Expenses
+                </span>
+              </div>
+            )}
+          </div>
+          {!eightWeekHasActivity ? (
+            <EmptyState icon="trend" title="No 8-week activity yet">
+              Record income or expenses in {overview.scopeLabel} to see your weekly trend.
+            </EmptyState>
+          ) : (
+            <div className="chart-wrap">
+              <ResponsiveContainer>
+                <BarChart data={overview.eightWeekTrend} margin={{ left: -4, right: 8, top: 8, bottom: 2 }} barGap={5}>
+                  <CartesianGrid stroke={palette.grid} strokeDasharray="3 3" vertical={false} />
+                  <XAxis
+                    dataKey="label"
+                    stroke={palette.axis}
+                    fontSize={11}
+                    tickLine={false}
+                    axisLine={false}
+                    interval="preserveStartEnd"
+                  />
+                  <YAxis
+                    stroke={palette.axis}
+                    fontSize={11}
+                    width={46}
+                    tickLine={false}
+                    axisLine={false}
+                    tickFormatter={compactAxisFmt}
+                  />
+                  <Tooltip cursor={{ fill: palette.cursor }} content={<ChartTooltip formatter={chartFmt} />} />
+                  <Bar
+                    dataKey="income"
+                    name={overview.scopeType === "business" ? "Revenue" : "Income"}
+                    fill={palette.income}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={22}
+                    isAnimationActive={false}
+                  />
+                  <Bar
+                    dataKey="expense"
+                    name="Expenses"
+                    fill={palette.expense}
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={22}
+                    isAnimationActive={false}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </section>
+
+        <section className="panel top-cats-panel" aria-label="Top categories">
+          <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+            <div>
+              <h2 style={{ marginBottom: 2 }}>Top categories</h2>
+              <p className="muted" style={{ margin: 0 }}>
+                {overview.scopeLabel} · {overview.periodLabel}
+                {topCatSummary?.totalExpenseMinor > 0 ? ` · ${mf(topCatSummary.totalExpenseMinor)} spent` : ""}
+              </p>
+            </div>
+            <Link to={overview.scopeType === "business" ? `/business${bizQuery}&tab=expenses` : "/categories"} className="link-small">
+              {overview.scopeType === "business" ? "Business expenses" : "Manage categories"}
+            </Link>
+          </div>
+          {topCats.length === 0 ? (
+            <div className="top-cats__empty">
+              <strong>No categorised spending in {overview.periodLabel}</strong>
+              <p className="muted" style={{ margin: "4px 0 0" }}>
+                Expenses logged in {overview.scopeLabel} for this period will appear here with amounts and shares.
+              </p>
+            </div>
+          ) : (
+            <ul className="top-cats" aria-label="Top spending categories list">
+              {topCats.map((c) => (
+                <li key={c.id + c.name} className="top-cat-row">
+                  <div className="top-cat-row__head">
+                    <div className="top-cat-row__label">
+                      <i className="dot" style={{ background: c.color }} aria-hidden="true" />
+                      <span className="top-cat-row__name">{c.name}</span>
+                      <span className="top-cat-row__count">
+                        {c.count} {c.count === 1 ? "entry" : "entries"}
+                      </span>
+                    </div>
+                    <div className="top-cat-row__values">
+                      <strong>{mf(c.amountMinor)}</strong>
+                      <span>{c.pct}%</span>
+                    </div>
+                  </div>
+                  <div className="top-cat-row__track" aria-hidden="true">
+                    <div
+                      className="top-cat-row__fill"
+                      style={{
+                        width: `${Math.max(4, Math.min(100, c.pctExact))}%`,
+                        background: c.color,
+                      }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </div>
 
-      <div className="two-col two-col--even" style={{ marginBottom: 24 }}>
+      <div className="two-col two-col--even" style={{ marginTop: 0, marginBottom: 24 }}>
         <section className="panel" aria-label="Financial alerts">
           <div className="panel__head" style={{ marginBottom: 12 }}>
             <h2 style={{ margin: 0 }}>Financial Alerts ({allAlerts.length})</h2>

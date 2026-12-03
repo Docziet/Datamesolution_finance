@@ -9,7 +9,7 @@ import {
   customerState,
 } from "../../../shared/business.js";
 import { fmtMinor, parseMoney } from "../../../shared/money.js";
-import { mailLink, renderCustomerReminder, waLink } from "../../../shared/reminders.js";
+import { mailLink, renderCustomerReminder, validateRenderedReminder, waLink } from "../../../shared/reminders.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import StatCard from "../components/StatCard.jsx";
 import Select from "../components/Select.jsx";
@@ -56,6 +56,7 @@ export default function CustomerProfile() {
   const [remObligationId, setRemObligationId] = useState("");
   const [remInstructions, setRemInstructions] = useState("");
   const [remText, setRemText] = useState("");
+  const [remTemplateErrors, setRemTemplateErrors] = useState([]);
 
   const business = useMemo(
     () => businesses.find((b) => b.id === businessId) || null,
@@ -82,6 +83,12 @@ export default function CustomerProfile() {
       .sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
     return { business, data, customer, channels, openObs, ledger, custReminders };
   }, [business, tables, customerId, typeFilter, fromDate, toDate, reminderLogs]);
+
+  const remValidation = useMemo(() => {
+    const textCheck = validateRenderedReminder({ text: remText });
+    const errors = [...new Set([...(remTemplateErrors || []), ...textCheck.errors])];
+    return { ok: errors.length === 0, errors };
+  }, [remText, remTemplateErrors]);
 
   if (!ready) return <PageSkeleton />;
 
@@ -153,14 +160,16 @@ export default function CustomerProfile() {
   }
 
   function openReminderModal(initialScope = "total", initialObId = "") {
+    if (!openObs.length) return toast.info("This customer has no unpaid or open balances to remind about.");
     const defaultObId = initialObId || openObs[0]?.id || "";
-    const defaultInstr = business.description || "";
+    const defaultInstr = business.paymentDetails || "";
     const res = buildReminderText(initialScope, defaultObId, defaultInstr);
-    if (!res.ok) return toast.info(res.error);
+    if (!res.obligation) return toast.info(res.error);
     setRemScope(initialScope);
     setRemObligationId(defaultObId);
     setRemInstructions(defaultInstr);
-    setRemText(res.text);
+    setRemText(res.text || "");
+    setRemTemplateErrors(res.ok ? [] : res.errors || [res.error].filter(Boolean));
     setReminderModal({
       kind: res.kind,
       obligation: res.obligation,
@@ -173,8 +182,9 @@ export default function CustomerProfile() {
     setRemObligationId(nextObId);
     setRemInstructions(nextInstr);
     const res = buildReminderText(nextScope, nextObId, nextInstr);
-    if (res.ok) {
-      setRemText(res.text);
+    if (res.obligation) {
+      setRemText(res.text || "");
+      setRemTemplateErrors(res.ok ? [] : res.errors || [res.error].filter(Boolean));
       setReminderModal({
         kind: res.kind,
         obligation: res.obligation,
@@ -186,6 +196,7 @@ export default function CustomerProfile() {
   }
 
   async function copyReminder() {
+    if (!remValidation.ok) return;
     try {
       await navigator.clipboard.writeText(remText);
       toast.success("Reminder copied to clipboard");
@@ -217,8 +228,10 @@ export default function CustomerProfile() {
     }
   }
 
-  const waHref = waLink(customer.phone, remText);
-  const mailHref = mailLink(customer.email, `Payment reminder from ${business.name}`, remText);
+  const waHref = remValidation.ok ? waLink(customer.phone, remText) : null;
+  const mailHref = remValidation.ok
+    ? mailLink(customer.email, `Payment reminder from ${business.name}`, remText)
+    : null;
 
   return (
     <div className="page">
@@ -682,16 +695,37 @@ export default function CustomerProfile() {
                   className="reminder-textarea"
                   rows={5}
                   value={remText}
-                  onChange={(e) => setRemText(e.target.value)}
+                  onChange={(e) => {
+                    setRemText(e.target.value);
+                    setRemTemplateErrors([]);
+                  }}
                 />
               </label>
             </div>
 
+            {!remValidation.ok && (
+              <div className="tpl-alert tpl-alert--error" role="alert">
+                <Icon name="alert" size={16} />
+                <span>{remValidation.errors[0]}</span>
+              </div>
+            )}
+
+            {!customer.phone && (
+              <p className="muted-text" style={{ margin: 0 }}>
+                Customer has no WhatsApp phone number — edit customer info to add one, or copy the message manually.
+              </p>
+            )}
+
             <div className="modal-card__foot" style={{ gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="btn btn--ghost btn--small" onClick={copyReminder}>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                disabled={!remValidation.ok}
+                onClick={copyReminder}
+              >
                 Copy Message
               </button>
-              {waHref && (
+              {waHref ? (
                 <a
                   href={waHref}
                   target="_blank"
@@ -710,6 +744,19 @@ export default function CustomerProfile() {
                 >
                   <Icon name="whatsapp" size={14} /> Open in WhatsApp
                 </a>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small"
+                  disabled
+                  title={
+                    !remValidation.ok
+                      ? remValidation.errors[0]
+                      : "Add a customer WhatsApp phone number to send via WhatsApp"
+                  }
+                >
+                  <Icon name="whatsapp" size={14} /> Open in WhatsApp
+                </button>
               )}
               {mailHref && (
                 <a
@@ -732,7 +779,9 @@ export default function CustomerProfile() {
               <button
                 type="button"
                 className="btn btn--ghost btn--small"
+                disabled={!remValidation.ok}
                 onClick={async () => {
+                  if (!remValidation.ok) return;
                   await logReminder({
                     businessId: business.id,
                     obligationId: reminderModal.obligation.id,

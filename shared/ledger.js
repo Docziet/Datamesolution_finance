@@ -95,6 +95,11 @@ export function personalObligationState(ob, repayments, now = new Date()) {
   else if (daysToDue === 0) status = "due_today";
   else if (repaidMinor > 0) status = "partially_paid";
 
+  const principalPaidMinor = sumMinor(alloc, "principalPart");
+  const interestPaidMinor = sumMinor(alloc, "interestPart");
+  const feePaidMinor = sumMinor(alloc, "feePart");
+  const chargesPaidMinor = interestPaidMinor + feePaidMinor + sumMinor(alloc, "unallocated");
+
   return {
     ...ob,
     interestMinor,
@@ -102,9 +107,13 @@ export function personalObligationState(ob, repayments, now = new Date()) {
     totalDueMinor,
     repaidMinor,
     outstandingMinor,
-    principalPaidMinor: sumMinor(alloc, "principalPart"),
-    interestPaidMinor: sumMinor(alloc, "interestPart"),
-    feePaidMinor: sumMinor(alloc, "feePart"),
+    principalPaidMinor,
+    interestPaidMinor,
+    feePaidMinor,
+    chargesPaidMinor,
+    principalOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, ob.principalMinor - principalPaidMinor),
+    interestOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, interestMinor - interestPaidMinor),
+    feeOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, feeMinor - feePaidMinor),
     status,
     label: PERSONAL_OBLIGATION_LABELS[status],
     partial: repaidMinor > 0 && outstandingMinor > 0,
@@ -297,10 +306,22 @@ export function projectState(project, entries, now = new Date()) {
   else if (totalExpectedReimbursementMinor > 0 && outstandingReimbursementMinor === 0) reimbursementStatus = "fully_reimbursed";
   else if (totalReimbursedMinor > 0 && outstandingReimbursementMinor > 0) reimbursementStatus = "partially_reimbursed";
 
-  const overdueEntries = expPaid.filter((e) => {
-    if (!e.dueDate || e.status === "not_reimbursable" || e.status === "fully_reimbursed") return false;
-    return outstandingReimbursementMinor > 0 && diffDays(now, e.dueDate) < 0;
-  });
+  let reimbPool = totalReimbursedMinor;
+  let overdueReimbursementMinor = 0;
+  let overdueCount = 0;
+  const reimbExpensesSorted = [...expPaid]
+    .filter((e) => e.status !== "not_reimbursable")
+    .sort((a, b) => new Date(a.date) - new Date(b.date) || String(a.id).localeCompare(b.id));
+  for (const e of reimbExpensesSorted) {
+    const expReimb = e.expectedReimbursementMinor ?? e.amountMinor;
+    const covered = Math.min(expReimb, reimbPool);
+    reimbPool -= covered;
+    const rem = Math.max(0, expReimb - covered);
+    if (project.status !== "cancelled" && rem > 0 && e.dueDate && diffDays(now, e.dueDate) < 0) {
+      overdueCount += 1;
+      overdueReimbursementMinor += rem;
+    }
+  }
 
   return {
     ...project,
@@ -308,12 +329,13 @@ export function projectState(project, entries, now = new Date()) {
     totalExpectedReimbursementMinor,
     totalReimbursedMinor,
     outstandingReimbursementMinor,
+    overdueReimbursementMinor,
     nonReimbursableMinor,
     reimbursementStatus,
     totalHeldInMinor,
     totalDisbursedMinor,
     heldBalanceMinor,
-    overdueCount: overdueEntries.length,
+    overdueCount,
     entryCount: active.length,
     lastEntryDate: active.map((e) => e.date).sort().pop() || null,
   };
@@ -520,16 +542,38 @@ export function personalLedgerSummary({
     effRep.filter((r) => obById.get(r.obligationId)?.kind === "lent")
   );
 
+  const borrowedPrincipalOutstandingMinor = sumMinor(activeBorrowed, "principalOutstandingMinor");
   const borrowedOutstandingMinor = sumMinor(activeBorrowed, "outstandingMinor");
+  const borrowedChargesOutstandingMinor = Math.max(0, borrowedOutstandingMinor - borrowedPrincipalOutstandingMinor);
   const borrowedOverdueMinor = sumMinor(
     activeBorrowed.filter((o) => o.status === "overdue"),
     "outstandingMinor"
   );
+  const lentPrincipalOutstandingMinor = sumMinor(activeLent, "principalOutstandingMinor");
   const lentOutstandingMinor = sumMinor(activeLent, "outstandingMinor");
+  const lentChargesOutstandingMinor = Math.max(0, lentOutstandingMinor - lentPrincipalOutstandingMinor);
   const lentOverdueMinor = sumMinor(
     activeLent.filter((o) => o.status === "overdue"),
     "outstandingMinor"
   );
+
+  const borrowedAllocsPeriod = activeBorrowed.flatMap((ob) =>
+    allocatePersonalRepayments(ob, personalRepayments).filter((a) => inP(a.repayment.date))
+  );
+  const borrowedAllocsAll = activeBorrowed.flatMap((ob) => allocatePersonalRepayments(ob, personalRepayments));
+  const lentAllocsPeriod = activeLent.flatMap((ob) =>
+    allocatePersonalRepayments(ob, personalRepayments).filter((a) => inP(a.repayment.date))
+  );
+  const lentAllocsAll = activeLent.flatMap((ob) => allocatePersonalRepayments(ob, personalRepayments));
+
+  const sumCharges = (allocs) =>
+    allocs.reduce((s, a) => s + a.interestPart + a.feePart + a.unallocated, 0);
+  const borrowedPrincipalRepaidInPeriodMinor = sumMinor(borrowedAllocsPeriod, "principalPart");
+  const borrowedInterestFeePaidInPeriodMinor = sumCharges(borrowedAllocsPeriod);
+  const borrowedInterestFeePaidAllMinor = sumCharges(borrowedAllocsAll);
+  const lentPrincipalRepaidInPeriodMinor = sumMinor(lentAllocsPeriod, "principalPart");
+  const lentInterestFeeReceivedInPeriodMinor = sumCharges(lentAllocsPeriod);
+  const lentInterestFeeReceivedAllMinor = sumCharges(lentAllocsAll);
 
   const projStates = live(externalProjects).map((p) => projectState(p, projectEntries, now));
   const effProjEnt = effectiveProjectEntries(projectEntries).filter((e) => e.status !== "cancelled");
@@ -551,8 +595,10 @@ export function personalLedgerSummary({
   );
 
   const reimbursementReceivableMinor = sumMinor(projStates, "outstandingReimbursementMinor");
+  const reimbursementOverdueMinor = sumMinor(projStates, "overdueReimbursementMinor");
   const nonReimbursableProjectCostMinor = sumMinor(projStates, "nonReimbursableMinor");
   const thirdPartyHeldBalanceMinor = sumMinor(projStates, "heldBalanceMinor");
+  const earmarkedSavingsAllTimeMinor = sumTx("savings", false);
 
   const userPersonalCashMinor =
     sumTx("income", false) -
@@ -570,13 +616,30 @@ export function personalLedgerSummary({
     incomeMinor,
     ordinaryExpenseMinor,
     savingsAllocatedMinor,
+    earmarkedSavingsAllTimeMinor,
     netCashFlowMinor,
     transfersInMinor,
     transfersOutMinor,
+    allTransfersInMinor,
+    allTransfersOutMinor,
+    borrowedAllMinor,
+    borrowedRepaidAllMinor,
     borrowedInPeriodMinor,
     borrowedRepaidInPeriodMinor,
+    borrowedPrincipalRepaidInPeriodMinor,
+    borrowedInterestFeePaidInPeriodMinor,
+    borrowedInterestFeePaidAllMinor,
+    borrowedPrincipalOutstandingMinor,
+    borrowedChargesOutstandingMinor,
+    lentAllMinor,
+    lentRepaidAllMinor,
     lentOutInPeriodMinor,
     lentRepaidInPeriodMinor,
+    lentPrincipalRepaidInPeriodMinor,
+    lentInterestFeeReceivedInPeriodMinor,
+    lentInterestFeeReceivedAllMinor,
+    lentPrincipalOutstandingMinor,
+    lentChargesOutstandingMinor,
     borrowedOutstandingMinor,
     borrowedOverdueMinor,
     lentOutstandingMinor,
@@ -584,6 +647,7 @@ export function personalLedgerSummary({
     projectPaidInPeriodMinor,
     reimbursedInPeriodMinor,
     reimbursementReceivableMinor,
+    reimbursementOverdueMinor,
     nonReimbursableProjectCostMinor,
     thirdPartyHeldInPeriodMinor,
     thirdPartyDisbursedInPeriodMinor,

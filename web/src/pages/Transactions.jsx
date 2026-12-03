@@ -1,6 +1,10 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useData } from "../lib/store.jsx";
+import { effectiveTransactions, txMinor } from "../../../shared/ledger.js";
+import { buildHistoryPeriodOptions, inPeriod, resolvePeriod } from "../../../shared/periods.js";
+import { fmtMinor } from "../../../shared/money.js";
+import { useAuth } from "../context/AuthContext.jsx";
 import TransactionForm from "../components/TransactionForm.jsx";
 import TxRow from "../components/TxRow.jsx";
 import EmptyState from "../components/EmptyState.jsx";
@@ -36,6 +40,7 @@ function toCSV(rows, categories) {
 
 export default function Transactions() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const { user } = useAuth();
   const {
     transactions,
     allTransactions,
@@ -57,6 +62,8 @@ export default function Transactions() {
   const tab = VALID_TABS.includes(tabParam) ? tabParam : "ledger";
   const setTab = (next) => setSearchParams(next === "ledger" ? {} : { tab: next });
 
+  const [nowAnchor] = useState(() => new Date());
+  const [periodId, setPeriodId] = useState("all_time");
   const [type, setType] = useState("");
   const [cat, setCat] = useState("");
   const [q, setQ] = useState("");
@@ -71,6 +78,20 @@ export default function Transactions() {
 
   const catOf = (id) => categories.find((c) => c.id === id);
 
+  const periodOptions = useMemo(
+    () =>
+      buildHistoryPeriodOptions(
+        allTransactions.map((t) => t.date),
+        { now: nowAnchor, includeAllTime: true, includeCustom: true }
+      ),
+    [allTransactions, nowAnchor]
+  );
+
+  const activePeriod = useMemo(
+    () => resolvePeriod(periodId, nowAnchor, { from: fromDate, to: toDate }),
+    [periodId, nowAnchor, fromDate, toDate]
+  );
+
   const reversedIds = useMemo(
     () => new Set(allTransactions.filter((t) => t.reversalOf).map((t) => t.reversalOf)),
     [allTransactions]
@@ -79,15 +100,18 @@ export default function Transactions() {
   const sourceList = showReversals ? allTransactions : transactions;
   const rows = useMemo(() => {
     const ql = q.trim().toLowerCase();
+    const useExplicitDates = periodId === "custom" || Boolean(fromDate || toDate);
     const fromMs = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : null;
     const toMs = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : null;
     return sourceList.filter((t) => {
       if (type && t.type !== type) return false;
       if (cat && t.categoryId !== cat) return false;
-      if (fromMs != null || toMs != null) {
+      if (useExplicitDates) {
         const ms = new Date(t.date).getTime();
         if (fromMs != null && ms < fromMs) return false;
         if (toMs != null && ms > toMs) return false;
+      } else if (periodId !== "all_time") {
+        if (!inPeriod(t.date, activePeriod)) return false;
       }
       if (ql) {
         const hay = `${t.note || ""} ${catOf(t.categoryId)?.name || ""}`.toLowerCase();
@@ -95,7 +119,27 @@ export default function Transactions() {
       }
       return true;
     });
-  }, [sourceList, type, cat, q, fromDate, toDate, categories]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sourceList, type, cat, q, periodId, activePeriod, fromDate, toDate, categories]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const periodTotals = useMemo(() => {
+    const cleanRows = effectiveTransactions(rows);
+    let incomeMinor = 0;
+    let expenseMinor = 0;
+    let savingsMinor = 0;
+    for (const t of cleanRows) {
+      const m = txMinor(t);
+      if (t.type === "income") incomeMinor += m;
+      else if (t.type === "expense") expenseMinor += m;
+      else if (t.type === "savings") savingsMinor += m;
+    }
+    return {
+      incomeMinor,
+      expenseMinor,
+      savingsMinor,
+      netCashFlowMinor: incomeMinor - expenseMinor,
+      activeCount: cleanRows.length,
+    };
+  }, [rows]);
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -105,6 +149,7 @@ export default function Transactions() {
   if (!ready) return <PageSkeleton />;
 
   function clearAllFilters() {
+    setPeriodId("all_time");
     setType("");
     setCat("");
     setQ("");
@@ -146,7 +191,8 @@ export default function Transactions() {
     }
   }
 
-  const filtered = Boolean(type || cat || q.trim() || fromDate || toDate);
+  const filtered = Boolean(periodId !== "all_time" || type || cat || q.trim() || fromDate || toDate);
+  const cur = user?.currency || "NGN";
 
   return (
     <div className="page">
@@ -229,6 +275,23 @@ export default function Transactions() {
                 />
               </span>
               <Select
+                value={periodId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPeriodId(next);
+                  if (next !== "custom") {
+                    setFromDate("");
+                    setToDate("");
+                  }
+                  setPage(1);
+                }}
+                aria-label="Filter by period"
+              >
+                {periodOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                ))}
+              </Select>
+              <Select
                 value={type}
                 onChange={(e) => {
                   setType(e.target.value);
@@ -256,35 +319,60 @@ export default function Transactions() {
                   </option>
                 ))}
               </Select>
-              <div className="filters__dates">
-                <input
-                  type="date"
-                  className="filters__date"
-                  aria-label="From date"
-                  title="From date"
-                  value={fromDate}
-                  onChange={(e) => {
-                    setFromDate(e.target.value);
-                    setPage(1);
-                  }}
-                />
-                <input
-                  type="date"
-                  className="filters__date"
-                  aria-label="To date"
-                  title="To date"
-                  value={toDate}
-                  onChange={(e) => {
-                    setToDate(e.target.value);
-                    setPage(1);
-                  }}
-                />
-              </div>
+              {(periodId === "custom" || fromDate || toDate) && (
+                <div className="filters__dates">
+                  <input
+                    type="date"
+                    className="filters__date"
+                    aria-label="From date"
+                    title="From date"
+                    value={fromDate}
+                    onChange={(e) => {
+                      setPeriodId("custom");
+                      setFromDate(e.target.value);
+                      setPage(1);
+                    }}
+                  />
+                  <input
+                    type="date"
+                    className="filters__date"
+                    aria-label="To date"
+                    title="To date"
+                    value={toDate}
+                    onChange={(e) => {
+                      setPeriodId("custom");
+                      setToDate(e.target.value);
+                      setPage(1);
+                    }}
+                  />
+                </div>
+              )}
               {filtered && (
                 <button type="button" className="btn btn--ghost btn--small filters__clear" onClick={clearAllFilters}>
                   Clear
                 </button>
               )}
+            </div>
+
+            <div className="ledger-period-summary" aria-label="Filtered ledger totals">
+              <div>
+                <span>Income</span>
+                <b className="text-pos">{fmtMinor(periodTotals.incomeMinor, cur)}</b>
+              </div>
+              <div>
+                <span>Expenses</span>
+                <b className="text-neg">{fmtMinor(periodTotals.expenseMinor, cur)}</b>
+              </div>
+              <div>
+                <span>Net cash flow</span>
+                <b className={periodTotals.netCashFlowMinor < 0 ? "text-neg" : ""}>
+                  {fmtMinor(periodTotals.netCashFlowMinor, cur)}
+                </b>
+              </div>
+              <div>
+                <span>Savings</span>
+                <b>{fmtMinor(periodTotals.savingsMinor, cur)}</b>
+              </div>
             </div>
             {rows.length === 0 ? (
               filtered ? (

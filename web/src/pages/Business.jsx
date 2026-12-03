@@ -16,12 +16,13 @@ import {
 } from "../../../shared/business.js";
 import { fmtMinor, parseMoney } from "../../../shared/money.js";
 import { dueRecurring } from "../../../shared/ops.js";
-import { resolvePeriod } from "../../../shared/periods.js";
-import { mailLink, renderReminder, templateKind, waLink } from "../../../shared/reminders.js";
+import { buildHistoryPeriodOptions, inPeriod, resolvePeriod } from "../../../shared/periods.js";
+import { buildReminderPreview, mailLink, validateRenderedReminder, waLink } from "../../../shared/reminders.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import StatCard from "../components/StatCard.jsx";
 import SegmentedTabs from "../components/SegmentedTabs.jsx";
 import CustomerDirectoryPanel from "../components/CustomerDirectoryPanel.jsx";
+import BusinessProfileTemplates from "../components/BusinessProfileTemplates.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
@@ -43,6 +44,7 @@ export default function Business() {
     allCategories,
     transactions,
     addBusiness,
+    updateBusiness,
     addCustomer,
     importCustomersBatch,
     recordSale,
@@ -61,7 +63,7 @@ export default function Business() {
   const wsParam = searchParams.get("ws");
   const tabParam = searchParams.get("tab");
   const selectedWs = wsParam || "consolidated";
-  const tab = ["overview", "sales", "expenses", "customers", "credit"].includes(tabParam)
+  const tab = ["overview", "sales", "expenses", "customers", "credit", "profile"].includes(tabParam)
     ? tabParam
     : "overview";
   const setSelectedWs = (nextWs) => {
@@ -78,7 +80,10 @@ export default function Business() {
       return p;
     });
   };
+  const [nowAnchor] = useState(() => new Date());
   const [periodId, setPeriodId] = useState("this_month");
+  const [customFrom, setCustomFrom] = useState(() => toInputDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
+  const [customTo, setCustomTo] = useState(() => todayInput());
   const [creatingBiz, setCreatingBiz] = useState(false);
 
   // New business form
@@ -149,25 +154,57 @@ export default function Business() {
   const [loanBusy, setLoanBusy] = useState(false);
   const [repayBusyId, setRepayBusyId] = useState(null);
 
-  const period = useMemo(() => resolvePeriod(periodId, new Date()), [periodId]);
+  const periodOptions = useMemo(() => {
+    const dates = [
+      ...(tables.sales || []).map((s) => s.date),
+      ...(tables.biz_expenses || []).map((e) => e.date),
+      ...(tables.payments || []).map((p) => p.date),
+      ...(tables.obligations || []).map((o) => o.issuedDate),
+    ];
+    return buildHistoryPeriodOptions(dates, {
+      now: nowAnchor,
+      includeAllTime: true,
+      includeCustom: true,
+      extraPresets: [
+        { id: "last_30", label: "Last 30 days" },
+        { id: "this_quarter", label: "This quarter" },
+      ],
+    });
+  }, [tables.sales, tables.biz_expenses, tables.payments, tables.obligations, nowAnchor]);
+
+  const period = useMemo(
+    () => resolvePeriod(periodId, nowAnchor, { from: customFrom, to: customTo }),
+    [periodId, nowAnchor, customFrom, customTo]
+  );
   const activeBusiness = useMemo(() => {
     if (selectedWs === "consolidated") return null;
     return businesses.find((b) => b.id === selectedWs) || businesses[0] || null;
   }, [selectedWs, businesses]);
 
   const consolidated = useMemo(() => {
-    return generalOverview({ personalTx: transactions, businesses, tables, period });
-  }, [transactions, businesses, tables, period]);
+    return generalOverview({
+      personalTx: transactions,
+      businesses,
+      tables,
+      period,
+      now: nowAnchor,
+      userCurrency: user?.currency || "NGN",
+    });
+  }, [transactions, businesses, tables, period, nowAnchor, user?.currency]);
 
   const bizView = useMemo(() => {
     if (!activeBusiness) return null;
     const data = businessData(tables, activeBusiness);
-    const summary = businessSummary(data, period);
+    const summary = businessSummary(data, period, { now: nowAnchor });
     const channels = channelsFor(data);
     const dueRec = dueRecurring(data);
-    const salesRows = [...data.sales]
+    const allSalesRows = [...data.sales]
       .sort((a, b) => yyyymmdd(b.date) - yyyymmdd(a.date))
       .map((s) => saleState(s, data.payments, data.obligations));
+    const salesRows = allSalesRows.filter((s) => inPeriod(s.date, period));
+    const expenseRows = [...data.expenses]
+      .sort((a, b) => yyyymmdd(b.date) - yyyymmdd(a.date))
+      .filter((e) => inPeriod(e.date, period));
     const obRows = [...data.obligations]
       .sort((a, b) => new Date(b.issuedDate) - new Date(a.issuedDate))
       .map((o) => ({
@@ -180,8 +217,29 @@ export default function Business() {
     const custSummary = customerDirectorySummary(custRows);
     const aging = agingBuckets(obRows);
     const bizCats = allCategories.filter((c) => !c.archived && (!c.businessId || c.businessId === activeBusiness.id));
-    return { data, summary, channels, dueRec, salesRows, obRows, custRows, custSummary, aging, bizCats };
-  }, [activeBusiness, tables, period, allCategories]);
+    return {
+      data,
+      summary,
+      channels,
+      dueRec,
+      allSalesCount: allSalesRows.length,
+      salesRows,
+      allExpensesCount: data.expenses.length,
+      expenseRows,
+      obRows,
+      custRows,
+      custSummary,
+      aging,
+      bizCats,
+    };
+  }, [activeBusiness, tables, period, nowAnchor, allCategories]);
+
+  const reminderValidation = useMemo(() => {
+    if (!reminderPreview) return { ok: true, errors: [] };
+    const textCheck = validateRenderedReminder({ text: reminderPreview.text });
+    const errors = [...new Set([...(reminderPreview.templateErrors || []), ...textCheck.errors])];
+    return { ok: errors.length === 0, errors };
+  }, [reminderPreview]);
 
   if (!ready) return <PageSkeleton />;
 
@@ -409,21 +467,54 @@ export default function Business() {
     if (ob.status === "paid" || ob.status === "cancelled" || ob.outstandingMinor <= 0) {
       return toast.info("This obligation is already settled or cancelled.");
     }
-    const text = renderReminder({
+    const custTotalMinor = bizView?.custRows.find((c) => c.id === ob.customerId)?.outstandingMinor ?? ob.outstandingMinor;
+    const instructions = activeBusiness.paymentDetails || "";
+    const preview = buildReminderPreview({
       state: ob,
       customer: ob.customer,
       business: activeBusiness,
       sale: ob.sale,
       fmt: mf,
+      paymentInstructions: instructions,
+      customerOutstandingMinor: custTotalMinor,
     });
     setReminderPreview({
       ob,
-      kind: templateKind(ob),
-      text,
-      waUrl: waLink(ob.customer?.phone, text),
-      mailUrl: mailLink(ob.customer?.email, `Payment reminder from ${activeBusiness.name}`, text),
+      kind: preview.kind,
+      instructions,
+      custTotalMinor,
+      text: preview.text,
+      templateErrors: preview.errors || [],
     });
   }
+
+  function updateReminderInstructions(nextInstr) {
+    setReminderPreview((prev) => {
+      if (!prev) return prev;
+      const preview = buildReminderPreview({
+        state: prev.ob,
+        customer: prev.ob.customer,
+        business: activeBusiness,
+        sale: prev.ob.sale,
+        fmt: mf,
+        paymentInstructions: nextInstr,
+        customerOutstandingMinor: prev.custTotalMinor,
+      });
+      return {
+        ...prev,
+        instructions: nextInstr,
+        text: preview.text,
+        templateErrors: preview.errors || [],
+      };
+    });
+  }
+
+  const reminderWaUrl =
+    reminderPreview && reminderValidation.ok ? waLink(reminderPreview.ob.customer?.phone, reminderPreview.text) : null;
+  const reminderMailUrl =
+    reminderPreview && reminderValidation.ok && activeBusiness
+      ? mailLink(reminderPreview.ob.customer?.email, `Payment reminder from ${activeBusiness.name}`, reminderPreview.text)
+      : null;
 
   const showConsolidated = selectedWs === "consolidated" || !activeBusiness;
 
@@ -446,12 +537,39 @@ export default function Business() {
             ))}
           </Select>
           <Select value={periodId} onChange={(e) => setPeriodId(e.target.value)} aria-label="Reporting period">
-            <option value="this_week">This week</option>
-            <option value="this_month">This month</option>
-            <option value="last_30">Last 30 days</option>
-            <option value="this_quarter">This quarter</option>
-            <option value="this_year">This year</option>
+            {periodOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>{opt.label}</option>
+            ))}
           </Select>
+          {periodId === "custom" && (
+            <div className="filters__dates">
+              <input
+                type="date"
+                className="filters__date"
+                aria-label="From date"
+                value={customFrom}
+                max={customTo || undefined}
+                onChange={(e) => setCustomFrom(e.target.value)}
+              />
+              <input
+                type="date"
+                className="filters__date"
+                aria-label="To date"
+                value={customTo}
+                min={customFrom || undefined}
+                onChange={(e) => setCustomTo(e.target.value)}
+              />
+            </div>
+          )}
+          {!showConsolidated && activeBusiness && (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              onClick={() => setTab("profile")}
+            >
+              <Icon name="edit" size={14} /> Edit Business
+            </button>
+          )}
           <button type="button" className="btn btn--primary btn--small" onClick={() => setCreatingBiz((v) => !v)}>
             <Icon name="plus" size={14} /> New Business
           </button>
@@ -500,10 +618,46 @@ export default function Business() {
       {showConsolidated && businesses.length > 0 && (
         <>
           <div className="stat-grid">
-            <StatCard label="Personal Net" value={fmtMinor(consolidated.personal.net, user?.currency)} tone="income" icon="wallet" />
-            <StatCard label="Business Profit" value={fmtMinor(consolidated.combined.businessProfit, user?.currency)} tone="net" icon="business" />
-            <StatCard label="Credit & Loans Due" value={fmtMinor(consolidated.combined.outstandingCredit, user?.currency)} tone="savings" icon="credit" />
-            <StatCard label="Combined Cash" value={fmtMinor(consolidated.combined.cash, user?.currency)} tone="projected" icon="trend" hint={`Overdue: ${fmtMinor(consolidated.combined.overdue, user?.currency)}`} />
+            <StatCard
+              label="Personal Net"
+              value={fmtMinor(consolidated.personal.net, user?.currency)}
+              tone="income"
+              icon="wallet"
+              to="/transactions"
+              ariaLabel={`Personal Net ${fmtMinor(consolidated.personal.net, user?.currency)} — Open Personal Ledger`}
+              hint="Open personal ledger"
+            />
+            <StatCard
+              label="Business Profit"
+              value={fmtMinor(consolidated.combined.businessProfit, user?.currency)}
+              tone="net"
+              icon="business"
+              to="/reports"
+              ariaLabel={`Business Profit ${fmtMinor(consolidated.combined.businessProfit, user?.currency)} — View Financial Reports`}
+              hint="View consolidated reports"
+            />
+            <StatCard
+              label="Credit & Loans Due"
+              value={fmtMinor(consolidated.combined.outstandingCredit, user?.currency)}
+              tone="savings"
+              icon="credit"
+              to={businesses[0] ? `/business?ws=${businesses[0].id}&tab=credit` : "/business"}
+              ariaLabel={`Credit and Loans Due ${fmtMinor(consolidated.combined.outstandingCredit, user?.currency)} — Open Credit and Loans`}
+              hint={`Net worth: ${fmtMinor(consolidated.combined.netWorth, user?.currency)}`}
+            />
+            <StatCard
+              label="Combined Cash"
+              value={fmtMinor(consolidated.combined.cash, user?.currency)}
+              tone="projected"
+              icon="trend"
+              to="/reports"
+              ariaLabel={`Combined Cash ${fmtMinor(consolidated.combined.cash, user?.currency)} — View Financial Reports`}
+              hint={
+                consolidated.combined.hasMixedCurrencies
+                  ? `Primary ${user?.currency || "NGN"} · Overdue: ${fmtMinor(consolidated.combined.overdue, user?.currency)}`
+                  : `Overdue: ${fmtMinor(consolidated.combined.overdue, user?.currency)}`
+              }
+            />
           </div>
 
           <div className="two-col two-col--even">
@@ -517,9 +671,18 @@ export default function Business() {
                         <h3>{business.name}</h3>
                         <span className="muted-text">{business.kind} · {business.accounting || "accrual"}</span>
                       </div>
-                      <button type="button" className="btn btn--primary btn--small" onClick={() => setSelectedWs(business.id)}>
-                        Open
-                      </button>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        <Link
+                          to={`/business?ws=${business.id}&tab=profile`}
+                          className="btn btn--ghost btn--small"
+                          aria-label={`Edit ${business.name}`}
+                        >
+                          Edit
+                        </Link>
+                        <button type="button" className="btn btn--primary btn--small" onClick={() => setSelectedWs(business.id)}>
+                          Open
+                        </button>
+                      </div>
                     </div>
                     <div className="biz-card__metrics">
                       <div><span>Revenue</span><b>{fmtMinor(summary.revenue, business.currency)}</b></div>
@@ -576,9 +739,10 @@ export default function Business() {
               options={[
                 ["overview", "Overview"],
                 ["sales", `Sales (${bizView.salesRows.length})`],
-                ["expenses", `Expenses (${bizView.data.expenses.length})`],
+                ["expenses", `Expenses (${bizView.expenseRows.length})`],
                 ["customers", `Customers (${bizView.custRows.length})`],
                 ["credit", `Credit & Loans (${bizView.obRows.length})`],
+                ["profile", "Profile & Templates"],
               ]}
             />
           </div>
@@ -586,10 +750,43 @@ export default function Business() {
           {tab === "overview" && (
             <>
               <div className="stat-grid">
-                <StatCard label="Sales Revenue" value={mf(bizView.summary.revenue)} tone="income" icon="arrowDown" changePct={bizView.summary.changes.revenue.changePct} compare="previous period" />
-                <StatCard label="Net Profit" value={mf(bizView.summary.netProfit)} tone="net" icon="wallet" hint={`Gross profit: ${mf(bizView.summary.grossProfit)}`} />
-                <StatCard label="Cash Collected" value={mf(bizView.summary.cashIn)} tone="projected" icon="trend" hint={`Cash balance: ${mf(bizView.summary.cashPosition)}`} />
-                <StatCard label="Credit & Loans Due" value={mf(bizView.summary.outstanding.totalMinor)} tone="savings" icon="credit" hint={`Overdue: ${mf(bizView.summary.overdue.minor)}`} />
+                <StatCard
+                  label="Sales Revenue"
+                  value={mf(bizView.summary.revenue)}
+                  tone="income"
+                  icon="arrowDown"
+                  changePct={bizView.summary.changes.revenue.changePct}
+                  compare="previous period"
+                  onClick={() => setTab("sales")}
+                  ariaLabel={`Sales Revenue ${mf(bizView.summary.revenue)} — Open Sales ledger`}
+                />
+                <StatCard
+                  label="Net Profit"
+                  value={mf(bizView.summary.netProfit)}
+                  tone="net"
+                  icon="wallet"
+                  to="/reports"
+                  ariaLabel={`Net Profit ${mf(bizView.summary.netProfit)} — Open Financial Reports`}
+                  hint={`Gross profit: ${mf(bizView.summary.grossProfit)}`}
+                />
+                <StatCard
+                  label="Cash Collected"
+                  value={mf(bizView.summary.cashIn)}
+                  tone="projected"
+                  icon="trend"
+                  onClick={() => setTab("sales")}
+                  ariaLabel={`Cash Collected ${mf(bizView.summary.cashIn)} — View Sales and collections`}
+                  hint={`Cash balance: ${mf(bizView.summary.cashPosition)}`}
+                />
+                <StatCard
+                  label="Credit & Loans Due"
+                  value={mf(bizView.summary.outstanding.totalMinor)}
+                  tone="savings"
+                  icon="credit"
+                  onClick={() => setTab("credit")}
+                  ariaLabel={`Credit and Loans Due ${mf(bizView.summary.outstanding.totalMinor)} — Open Credit and Loans`}
+                  hint={`Overdue: ${mf(bizView.summary.overdue.minor)}`}
+                />
               </div>
 
               <div className="two-col two-col--even">
@@ -748,9 +945,28 @@ export default function Business() {
               </section>
 
               <section className="panel">
-                <h2>Sales Ledger</h2>
+                <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                  <h2 style={{ margin: 0 }}>Sales Ledger · {period.label} ({bizView.salesRows.length})</h2>
+                  <strong className="text-pos" style={{ fontVariantNumeric: "tabular-nums" }}>
+                    {mf(bizView.summary.revenue)}
+                  </strong>
+                </div>
                 {bizView.salesRows.length === 0 ? (
-                  <EmptyState icon="business" title="No sales recorded yet">Log cash, transfer, POS, or credit sales on the left.</EmptyState>
+                  <EmptyState
+                    icon="business"
+                    title={bizView.allSalesCount > 0 ? `No sales in ${period.label}` : "No sales recorded yet"}
+                    action={
+                      bizView.allSalesCount > 0 && periodId !== "all_time" ? (
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setPeriodId("all_time")}>
+                          View all time ({bizView.allSalesCount})
+                        </button>
+                      ) : null
+                    }
+                  >
+                    {bizView.allSalesCount > 0
+                      ? `Switch to All time or another period to inspect your ${bizView.allSalesCount} recorded sale(s).`
+                      : "Log cash, transfer, POS, or credit sales on the left."}
+                  </EmptyState>
                 ) : (
                   <ul className="ledger-list">
                     {bizView.salesRows.map((s) => (
@@ -863,12 +1079,31 @@ export default function Business() {
               </section>
 
               <section className="panel">
-                <h2>Expense History</h2>
-                {bizView.data.expenses.length === 0 ? (
-                  <EmptyState icon="transactions" title="No business expenses yet">Record rent, inventory, utilities, or logistics costs.</EmptyState>
+                <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+                  <h2 style={{ margin: 0 }}>Expense History · {period.label} ({bizView.expenseRows.length})</h2>
+                  <strong className="text-neg" style={{ fontVariantNumeric: "tabular-nums" }}>
+                    -{mf(bizView.summary.expenses)}
+                  </strong>
+                </div>
+                {bizView.expenseRows.length === 0 ? (
+                  <EmptyState
+                    icon="transactions"
+                    title={bizView.allExpensesCount > 0 ? `No expenses in ${period.label}` : "No business expenses yet"}
+                    action={
+                      bizView.allExpensesCount > 0 && periodId !== "all_time" ? (
+                        <button type="button" className="btn btn--ghost btn--small" onClick={() => setPeriodId("all_time")}>
+                          View all time ({bizView.allExpensesCount})
+                        </button>
+                      ) : null
+                    }
+                  >
+                    {bizView.allExpensesCount > 0
+                      ? `Switch to All time or another period to view all ${bizView.allExpensesCount} recorded business expense(s).`
+                      : "Record rent, inventory, utilities, or logistics costs."}
+                  </EmptyState>
                 ) : (
                   <ul className="ledger-list">
-                    {bizView.data.expenses.map((ex) => (
+                    {bizView.expenseRows.map((ex) => (
                       <li key={ex.id} className="ledger-row">
                         <div>
                           <strong>{ex.title}</strong>
@@ -1088,32 +1323,73 @@ export default function Business() {
               </section>
             </>
           )}
+          {tab === "profile" && (
+            <BusinessProfileTemplates
+              business={activeBusiness}
+              onSave={updateBusiness}
+            />
+          )}
         </>
       )}
 
       {reminderPreview && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setReminderPreview(null)}>
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Payment reminder preview" onClick={() => setReminderPreview(null)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-card__head">
               <div>
-                <p className="eyebrow">Owner review required</p>
+                <p className="eyebrow">Owner review required · {activeBusiness.name}</p>
                 <h2 style={{ margin: 0 }}>Payment Reminder Preview</h2>
               </div>
-              <button type="button" className="btn btn--ghost btn--small" onClick={() => setReminderPreview(null)}>
+              <button type="button" className="btn btn--ghost btn--small" aria-label="Close reminder preview" onClick={() => setReminderPreview(null)}>
                 <Icon name="x" size={16} />
               </button>
             </div>
-            <textarea
-              className="reminder-textarea"
-              rows={5}
-              value={reminderPreview.text}
-              onChange={(e) => setReminderPreview((p) => ({ ...p, text: e.target.value }))}
-            />
+            <div className="tx-form">
+              <label>
+                Payment details (optional)
+                <input
+                  value={reminderPreview.instructions}
+                  onChange={(e) => updateReminderInstructions(e.target.value)}
+                  placeholder="e.g. Moniepoint 6497468351 (Datame Stores)"
+                />
+              </label>
+              <label>
+                Message preview
+                <textarea
+                  className="reminder-textarea"
+                  rows={5}
+                  value={reminderPreview.text}
+                  onChange={(e) =>
+                    setReminderPreview((p) => ({
+                      ...p,
+                      text: e.target.value,
+                      templateErrors: [],
+                    }))
+                  }
+                />
+              </label>
+            </div>
+
+            {!reminderValidation.ok && (
+              <div className="tpl-alert tpl-alert--error" role="alert">
+                <Icon name="alert" size={16} />
+                <span>{reminderValidation.errors[0]}</span>
+              </div>
+            )}
+
+            {!reminderPreview.ob.customer?.phone && (
+              <p className="muted-text" style={{ margin: 0 }}>
+                Customer has no phone number on file — add a WhatsApp number or copy the message manually.
+              </p>
+            )}
+
             <div className="modal-card__foot" style={{ gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn--ghost btn--small"
+                disabled={!reminderValidation.ok}
                 onClick={async () => {
+                  if (!reminderValidation.ok) return;
                   try {
                     await navigator.clipboard.writeText(reminderPreview.text);
                     toast.success("Reminder copied to clipboard");
@@ -1124,9 +1400,9 @@ export default function Business() {
               >
                 Copy Message
               </button>
-              {reminderPreview.waUrl && (
+              {reminderWaUrl ? (
                 <a
-                  href={reminderPreview.waUrl}
+                  href={reminderWaUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn--primary btn--small"
@@ -1143,10 +1419,23 @@ export default function Business() {
                 >
                   <Icon name="whatsapp" size={14} /> Open in WhatsApp
                 </a>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--primary btn--small"
+                  disabled
+                  title={
+                    !reminderValidation.ok
+                      ? reminderValidation.errors[0]
+                      : "Add a customer WhatsApp phone number to send via WhatsApp"
+                  }
+                >
+                  <Icon name="whatsapp" size={14} /> Open in WhatsApp
+                </button>
               )}
-              {reminderPreview.mailUrl && (
+              {reminderMailUrl && (
                 <a
-                  href={reminderPreview.mailUrl}
+                  href={reminderMailUrl}
                   className="btn btn--ghost btn--small"
                   onClick={() =>
                     logReminder({
@@ -1165,7 +1454,9 @@ export default function Business() {
               <button
                 type="button"
                 className="btn btn--ghost btn--small"
+                disabled={!reminderValidation.ok}
                 onClick={async () => {
+                  if (!reminderValidation.ok) return;
                   await logReminder({
                     businessId: activeBusiness.id,
                     obligationId: reminderPreview.ob.id,

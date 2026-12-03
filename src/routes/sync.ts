@@ -2,6 +2,8 @@ import { Router } from "express";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { db } from "../db/index.ts";
 import {
+  aiConversations,
+  aiMessages,
   bizExpenses,
   budgets,
   businesses,
@@ -52,6 +54,8 @@ const DRIZZLE_TABLES: Record<string, any> = {
   project_entries: projectEntries,
   notifications,
   reminder_log: reminderLog,
+  ai_conversations: aiConversations,
+  ai_messages: aiMessages,
 };
 
 let lastSeq = Date.now();

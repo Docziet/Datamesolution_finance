@@ -2,6 +2,12 @@
 // Each returns { ok:true, records:[{table,record}] } or { ok:false, error }.
 import { obligationState, saleState, effectivePayments, interestOf } from "./business.js";
 import { sod } from "./periods.js";
+import {
+  DEFAULT_REMINDER_TEMPLATES,
+  parseBusinessTemplates,
+  serializeBusinessTemplates,
+  validateTemplateSyntax,
+} from "./reminders.js";
 const rid = () => globalThis.crypto.randomUUID(); const isInt = Number.isSafeInteger; const fail = (error) => ({ ok: false, error });
 const iso = (d) => (d instanceof Date ? d : new Date(d)).toISOString(); const live = (a) => (a || []).filter((x) => !x.deleted); const stamp = (o) => ({ ...o, updatedAt: Date.now(), deleted: 0 });
 export function newReference(prefix, date = new Date()) { const d = new Date(date); return `${prefix}-${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`; }
@@ -12,6 +18,74 @@ const localDayKey = (d) => {
   const x = new Date(d);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
 };
+
+export function buildBusinessUpdate(existing, patch = {}) {
+  if (!existing || !existing.id) return fail("Business workspace not found.");
+  const nextName = patch.name !== undefined ? String(patch.name || "").trim() : String(existing.name || "").trim();
+  if (!nextName) return fail("Business name cannot be empty.");
+  if (nextName.length > 120) return fail("Business name must be 120 characters or fewer.");
+
+  const nextKind = patch.kind !== undefined ? String(patch.kind || "").trim() || "Retail & Services" : existing.kind || "Retail & Services";
+  if (nextKind.length > 120) return fail("Business category must be 120 characters or fewer.");
+
+  const nextEmail = patch.email !== undefined ? String(patch.email || "").trim() : String(existing.email || "").trim();
+  if (nextEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nextEmail)) return fail("Business email address doesn't look right.");
+
+  const nextPhone = patch.phone !== undefined ? String(patch.phone || "").trim() : String(existing.phone || "").trim();
+  if (nextPhone && !/^[+\d][\d\s()-]{6,}$/.test(nextPhone)) return fail("Business phone number doesn't look right.");
+
+  const nextLocation = patch.location !== undefined ? String(patch.location || "").trim() : String(existing.location || "").trim();
+  if (nextLocation.length > 180) return fail("Business location must be 180 characters or fewer.");
+
+  const nextPaymentDetails =
+    patch.paymentDetails !== undefined
+      ? String(patch.paymentDetails || "").trim()
+      : String(existing.paymentDetails || "").trim();
+  if (nextPaymentDetails.length > 2000) return fail("Payment details must be 2,000 characters or fewer.");
+
+  let nextTemplatesSerialized = existing.reminderTemplates || null;
+  if (patch.reminderTemplates !== undefined) {
+    if (patch.reminderTemplates === null || patch.reminderTemplates === "") {
+      nextTemplatesSerialized = null;
+    } else {
+      const candidate =
+        typeof patch.reminderTemplates === "string"
+          ? parseBusinessTemplates({ reminderTemplates: patch.reminderTemplates })
+          : patch.reminderTemplates;
+      if (!candidate || typeof candidate !== "object") {
+        return fail("Reminder templates must be a valid template object.");
+      }
+      for (const kind of Object.keys(candidate)) {
+        if (!DEFAULT_REMINDER_TEMPLATES[kind]) continue;
+        const tpl = String(candidate[kind] ?? "").trim();
+        if (!tpl) continue;
+        const check = validateTemplateSyntax(tpl);
+        if (!check.ok) {
+          return fail(check.errors[0]);
+        }
+      }
+      nextTemplatesSerialized = serializeBusinessTemplates(candidate);
+      if (nextTemplatesSerialized && nextTemplatesSerialized.length > 4000) {
+        return fail("Custom templates are too long combined (maximum 4,000 characters).");
+      }
+    }
+  }
+
+  const record = {
+    ...existing,
+    ...patch,
+    name: nextName,
+    kind: nextKind,
+    email: nextEmail || null,
+    phone: nextPhone || null,
+    location: nextLocation || null,
+    paymentDetails: nextPaymentDetails || null,
+    reminderTemplates: nextTemplatesSerialized,
+    updatedAt: Math.max(Date.now(), (existing.updatedAt || 0) + 1),
+    deleted: 0,
+  };
+  return { ok: true, records: [{ table: "businesses", record }] };
+}
 
 export function buildCustomer(input, { business, data }) {
   const name = (input.name || "").trim();

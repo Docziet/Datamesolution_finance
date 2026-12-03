@@ -86,6 +86,9 @@ export default function CustomerDirectoryPanel({
           value={String(summary.totalCustomers)}
           tone="net"
           icon="users"
+          onClick={() => setFilter("all")}
+          active={filter === "all"}
+          ariaLabel={`Total Customers ${summary.totalCustomers} — Show all customers`}
           hint={`Settled: ${summary.settledCount}`}
         />
         <StatCard
@@ -93,6 +96,9 @@ export default function CustomerDirectoryPanel({
           value={String(summary.withOutstandingCount)}
           tone="savings"
           icon="credit"
+          onClick={() => setFilter("owing")}
+          active={filter === "owing"}
+          ariaLabel={`Customers Owing ${summary.withOutstandingCount} — Filter customers with open balances`}
           hint={`With overdue: ${summary.overdueCount}`}
         />
         <StatCard
@@ -100,6 +106,8 @@ export default function CustomerDirectoryPanel({
           value={mf(summary.totalOutstandingMinor)}
           tone="projected"
           icon="wallet"
+          to={business ? `/business?ws=${business.id}&tab=credit` : undefined}
+          ariaLabel={`Customer Receivables ${mf(summary.totalOutstandingMinor)} — Open Credit & Loans`}
           hint={`Purchases: ${mf(summary.totalPurchasesMinor)}`}
         />
         <StatCard
@@ -107,6 +115,9 @@ export default function CustomerDirectoryPanel({
           value={mf(summary.totalOverdueMinor)}
           tone="expense"
           icon="arrowDown"
+          onClick={() => setFilter("overdue")}
+          active={filter === "overdue"}
+          ariaLabel={`Overdue Customer Debt ${mf(summary.totalOverdueMinor)} — Filter overdue customers`}
           hint={`Collected: ${mf(summary.totalPaymentsMinor)}`}
         />
       </div>

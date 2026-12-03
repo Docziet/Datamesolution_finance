@@ -3,7 +3,7 @@
 // Specs: "string" "text" "blob" "number" "number+" "int" "int+" "sint" "date" "flag"; "?" = optional; [..] = enum (null = optional);
 // "ref:table" / "ref?:table" = id of a record in another table that must belong to the same account.
 export const TABLES = {
-  businesses: { name: "string", kind: "string", description: "text?", currency: "string", location: "string?", openingBalanceMinor: "sint?", fyStartMonth: "int?", phone: "string?", email: "string?", logo: "blob?", accounting: ["accrual", "cash", null], archived: "flag?" },
+  businesses: { name: "string", kind: "string", description: "text?", currency: "string", location: "string?", openingBalanceMinor: "sint?", fyStartMonth: "int?", phone: "string?", email: "string?", logo: "blob?", paymentDetails: "text?", reminderTemplates: "text?", accounting: ["accrual", "cash", null], archived: "flag?" },
   categories: { name: "string", type: ["income", "expense"], color: "string", icon: "string?", businessId: "ref?:businesses", archived: "flag?" },
   transactions: { categoryId: "string?", type: ["income", "expense", "savings"], amount: "number+", amountMinor: "int+?", note: "string?", date: "date", reversalOf: "ref?:transactions", cancelled: "flag?", cancelReason: "string?" },
   savings_goals: { title: "string", targetAmount: "number+", targetAmountMinor: "int+?", currentAmount: "number", currentAmountMinor: "int?", deadline: "date?" },
@@ -21,6 +21,8 @@ export const TABLES = {
   project_entries: { projectId: "ref:external_projects", entryKind: ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed"], description: "string", amountMinor: "int+", expectedReimbursementMinor: "int?", date: "date", dueDate: "date?", sourceWorkspace: "string?", channel: "string?", reference: "string", status: ["pending_reimbursement", "partially_reimbursed", "fully_reimbursed", "not_reimbursable", "cancelled", null], attachment: "blob?", reversalOf: "ref?:project_entries", notes: "text?" },
   notifications: { kind: "string", title: "string", body: "text?", businessId: "string?", refId: "string?", read: "flag?", createdAt: "date" },
   reminder_log: { businessId: "ref:businesses", obligationId: "ref:obligations", customerId: "ref?:customers", kind: "string", channel: ["in_app", "whatsapp", "email", "manual"], message: "text", sentAt: "date" },
+  ai_conversations: { workspaceId: "string", title: "string", lastMessageAt: "date", createdAt: "date" },
+  ai_messages: { conversationId: "ref:ai_conversations", role: ["user", "assistant"], content: "text", provider: "string?", model: "string?", createdAt: "date" },
 };
 export const TABLE_NAMES = Object.keys(TABLES);
 export const fieldsOf = (table) => Object.keys(TABLES[table]);

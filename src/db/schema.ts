@@ -40,6 +40,8 @@ export const businesses = pgTable(
     phone: text("phone"),
     email: text("email"),
     logo: text("logo"),
+    paymentDetails: text("payment_details"),
+    reminderTemplates: text("reminder_templates"),
     openingBalanceMinor: bigint("opening_balance_minor", { mode: "number" }).default(0),
     fyStartMonth: integer("fy_start_month").default(1),
     accounting: text("accounting").default("accrual"),
@@ -447,6 +449,47 @@ export const aiUsageLogs = pgTable("ai_usage_logs", {
   promptChars: integer("prompt_chars").notNull().default(0),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
+
+export const aiConversations = pgTable(
+  "ai_conversations",
+  {
+    id: text("id").primaryKey(),
+    userId: integer("user_id")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    workspaceId: text("workspace_id").notNull().default("personal"),
+    title: text("title").notNull(),
+    lastMessageAt: text("last_message_at").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    syncedAt: bigint("synced_at", { mode: "number" }).notNull(),
+    deleted: integer("deleted").notNull().default(0),
+  },
+  (t) => [index("idx_aiconv_sync").on(t.userId, t.syncedAt)]
+);
+
+export const aiMessages = pgTable(
+  "ai_messages",
+  {
+    id: text("id").primaryKey(),
+    userId: integer("user_id")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    conversationId: text("conversation_id").notNull(),
+    role: text("role").notNull(),
+    content: text("content").notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    syncedAt: bigint("synced_at", { mode: "number" }).notNull(),
+    deleted: integer("deleted").notNull().default(0),
+  },
+  (t) => [
+    index("idx_aimsg_sync").on(t.userId, t.syncedAt),
+    index("idx_aimsg_conv").on(t.userId, t.conversationId),
+  ]
+);
 
 export const whatsappLinks = pgTable("whatsapp_links", {
   id: serial("id").primaryKey(),

@@ -2,7 +2,7 @@
 // and the WhatsApp bot ALL call these functions. Pure functions over plain arrays; money is integer minor units.
 import { sod, addDays, diffDays, inPeriod, previousPeriod, buckets, granularityFor, pctChange } from "./periods.js";
 import { sumMinor } from "./money.js";
-import { personalLedgerSummary } from "./ledger.js";
+import { effectiveProjectEntries, personalLedgerSummary } from "./ledger.js";
 const live = (a) => (a || []).filter((x) => !x.deleted);
 
 export function effectivePayments(payments) {
@@ -26,9 +26,13 @@ export const STATUS_LABEL = { upcoming: "Upcoming", due_today: "Due today", part
 export function obligationState(ob, payments, now = new Date()) {
   const alloc = allocate(ob, payments); const repaid = sumMinor(alloc.map((a) => a.payment)); const interest = interestOf(ob); const totalDue = ob.principalMinor + interest;
   const outstanding = ob.cancelledAt ? 0 : Math.max(0, totalDue - repaid); const daysToDue = diffDays(now, ob.dueDate);
+  const principalPaidMinor = sumMinor(alloc, "principalPart");
+  const interestPaidMinor = sumMinor(alloc, "interestPart");
   let status = "upcoming";
   if (ob.cancelledAt) status = "cancelled"; else if (outstanding === 0) status = "paid"; else if (daysToDue < 0) status = "overdue"; else if (daysToDue === 0) status = "due_today"; else if (repaid > 0) status = "partially_paid";
-  return { ...ob, interestMinor: interest, totalDueMinor: totalDue, repaidMinor: repaid, outstandingMinor: outstanding, principalPaidMinor: sumMinor(alloc, "principalPart"), interestPaidMinor: sumMinor(alloc, "interestPart"),
+  return { ...ob, interestMinor: interest, totalDueMinor: totalDue, repaidMinor: repaid, outstandingMinor: outstanding, principalPaidMinor, interestPaidMinor,
+    principalOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, ob.principalMinor - principalPaidMinor),
+    interestOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, interest - interestPaidMinor),
     status, label: STATUS_LABEL[status], partial: repaid > 0 && outstanding > 0, daysToDue, daysOverdue: status === "overdue" ? -daysToDue : 0, lastPaymentDate: alloc.length ? alloc[alloc.length - 1].payment.date : null, paymentCount: alloc.length };
 }
 export function installmentPlan(ob) {
@@ -272,7 +276,8 @@ export function customerLedgerEntries(
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime() || a.id.localeCompare(b.id));
 }
 function core(data, period, now) {
-  const sales = live(data.sales), expenses = live(data.expenses), obligations = live(data.obligations); const eff = effectivePayments(data.payments); const inP = (iso) => inPeriod(iso, period);
+  const sales = live(data.sales), expenses = live(data.expenses), obligations = live(data.obligations); const eff = effectivePayments(data.payments);
+  const inP = (iso) => (period ? inPeriod(iso, period) : true);
   const salesIn = sales.filter((s) => !s.cancelled && inP(s.date)); const revenue = sumMinor(salesIn, "totalMinor"); const cogs = sumMinor(salesIn, "costMinor");
   const expIn = expenses.filter((e) => inP(e.date)); const expenseTotal = sumMinor(expIn, "amountMinor"); const salePay = eff.filter((p) => p.kind === "sale" && inP(p.date));
   let creditRepayPrincipal = 0, loanRepayPrincipal = 0, interestIncome = 0; const repayRows = [];
@@ -285,17 +290,20 @@ function core(data, period, now) {
   const loansIssued = sumMinor(obligations.filter((o) => o.kind === "cash_loan" && !o.cancelledAt && inP(o.issuedDate)), "principalMinor");
   const ws = data.business.id; const tr = live(data.transfers);
   const transfersIn = sumMinor(tr.filter((t) => t.toWorkspace === ws && inP(t.date))), transfersOut = sumMinor(tr.filter((t) => t.fromWorkspace === ws && inP(t.date)));
+  const projEnt = effectiveProjectEntries(data.projectEntries).filter((e) => e.status !== "cancelled" && e.sourceWorkspace === ws && inP(e.date));
+  const projectPaidOut = sumMinor(projEnt.filter((e) => e.entryKind === "expense_paid"));
+  const projectReimbIn = sumMinor(projEnt.filter((e) => e.entryKind === "reimbursement_received"));
   const grossProfit = revenue - cogs, accrualProfit = grossProfit - expenseTotal + interestIncome, cashProfit = cashFromSales + interestIncome - cogs - expenseTotal;
-  const cashIn = cashFromSales + loanRepayPrincipal + interestIncome, cashOut = expenseTotal + loansIssued;
+  const cashIn = cashFromSales + loanRepayPrincipal + interestIncome + projectReimbIn, cashOut = expenseTotal + loansIssued + projectPaidOut;
   return { revenue, cogs, grossProfit, expenses: expenseTotal, interestIncome, accrualProfit, cashProfit, netProfit: data.business.accounting === "cash" ? cashProfit : accrualProfit,
-    cashFromSales, cashIn, cashOut, loansIssued, loanRepayments: loanRepayPrincipal, creditRepayments: creditRepayPrincipal, transfersIn, transfersOut, netCashMovement: cashIn - cashOut + transfersIn - transfersOut, salesCount: salesIn.length, salesIn, expIn, salePay, repayRows };
+    cashFromSales, cashIn, cashOut, loansIssued, loanRepayments: loanRepayPrincipal, creditRepayments: creditRepayPrincipal, projectPaidOut, projectReimbIn, transfersIn, transfersOut, netCashMovement: cashIn - cashOut + transfersIn - transfersOut, salesCount: salesIn.length, salesIn, expIn, salePay, repayRows };
 }
 export function businessSummary(data, period, { now = new Date(), gran = "auto" } = {}) {
   const c = core(data, period, now), prev = core(data, previousPeriod(period), now); const cats = live(data.categories), customers = live(data.customers);
   const name = (list, id, fb) => list.find((x) => x.id === id)?.name || fb;
   const obStates = live(data.obligations).map((o) => obligationState(o, data.payments, now));
   const open = obStates.filter((o) => o.status !== "cancelled" && o.outstandingMinor > 0); const creditOut = open.filter((o) => o.kind === "credit_sale"), loanOut = open.filter((o) => o.kind === "cash_loan"); const overdue = open.filter((o) => o.status === "overdue");
-  const life = core(data, { start: new Date(1970, 0, 1), end: addDays(sod(now), 1) }, now); const cashPosition = (data.business.openingBalanceMinor || 0) + life.netCashMovement;
+  const life = core(data, null, now); const cashPosition = (data.business.openingBalanceMinor || 0) + life.netCashMovement;
   const byChannel = {};
   for (const p of [...c.salePay, ...c.repayRows.map((r) => r.payment)]) { const k = p.channel || "Unspecified"; (byChannel[k] ||= { channel: k, amountMinor: 0, count: 0 }); byChannel[k].amountMinor += p.amountMinor; byChannel[k].count += 1; }
   const channelList = Object.values(byChannel).sort((a, b) => b.amountMinor - a.amountMinor); const channelTotal = sumMinor(channelList, "amountMinor");
@@ -310,15 +318,19 @@ export function businessSummary(data, period, { now = new Date(), gran = "auto" 
   const series = buckets(period, g).map((b) => { const inB = (iso) => { const d = new Date(iso); return d >= b.start && d < b.end; };
     return { label: b.label, revenue: sumMinor(c.salesIn.filter((s) => inB(s.date)), "totalMinor"), expenses: sumMinor(c.expIn.filter((e) => inB(e.date)), "amountMinor"), cash: sumMinor(c.salePay.filter((p) => inB(p.date))) + sumMinor(c.repayRows.filter((r) => inB(r.payment.date)).map((r) => r.payment)) }; });
   const pick = (k) => ({ value: c[k], previous: prev[k], changePct: pctChange(c[k], prev[k]) });
+  const creditPrincipalMinor = sumMinor(creditOut, "principalOutstandingMinor");
+  const loansPrincipalMinor = sumMinor(loanOut, "principalOutstandingMinor");
+  const totalOutMinor = sumMinor(open, "outstandingMinor");
+  const totalPrincipalOutMinor = creditPrincipalMinor + loansPrincipalMinor;
   return {
     period, previous: previousPeriod(period), gran: g, currency: data.business.currency, accounting: data.business.accounting || "accrual",
     ...Object.fromEntries(["revenue", "cogs", "grossProfit", "expenses", "netProfit", "accrualProfit", "cashProfit", "cashIn", "cashOut", "cashFromSales", "interestIncome", "netCashMovement"].map((k) => [k, c[k]])),
-    loansIssued: c.loansIssued, loanRepayments: c.loanRepayments, creditRepayments: c.creditRepayments, transfersIn: c.transfersIn, transfersOut: c.transfersOut,
+    loansIssued: c.loansIssued, loanRepayments: c.loanRepayments, creditRepayments: c.creditRepayments, projectPaidOut: c.projectPaidOut, projectReimbIn: c.projectReimbIn, transfersIn: c.transfersIn, transfersOut: c.transfersOut,
     changes: { revenue: pick("revenue"), expenses: pick("expenses"), netProfit: pick("netProfit"), cashIn: pick("cashIn") },
     salesCount: c.salesCount, avgSaleMinor: c.salesCount ? Math.round(c.revenue / c.salesCount) : 0,
     creditSalesIssued: sumMinor(live(data.obligations).filter((o) => o.kind === "credit_sale" && !o.cancelledAt && inPeriod(o.issuedDate, period)), "principalMinor"),
     repaymentsMinor: c.creditRepayments + c.loanRepayments + c.interestIncome, cashPosition,
-    outstanding: { creditMinor: sumMinor(creditOut, "outstandingMinor"), loansMinor: sumMinor(loanOut, "outstandingMinor"), totalMinor: sumMinor(open, "outstandingMinor"), count: open.length, customers: new Set(open.map((o) => o.customerId)).size },
+    outstanding: { creditMinor: sumMinor(creditOut, "outstandingMinor"), creditPrincipalMinor, loansMinor: sumMinor(loanOut, "outstandingMinor"), loansPrincipalMinor, totalMinor: totalOutMinor, principalMinor: totalPrincipalOutMinor, chargesMinor: Math.max(0, totalOutMinor - totalPrincipalOutMinor), count: open.length, customers: new Set(open.map((o) => o.customerId)).size },
     overdue: { minor: sumMinor(overdue, "outstandingMinor"), count: overdue.length, items: overdue.sort((a, b) => b.daysOverdue - a.daysOverdue) },
     dueSoon: open.filter((o) => o.status !== "overdue" && o.daysToDue >= 0 && o.daysToDue <= 7).sort((a, b) => a.daysToDue - b.daysToDue),
     byChannel: channelList.map((x) => ({ ...x, pct: channelTotal ? Math.round((x.amountMinor / channelTotal) * 100) : 0 })), expenseByCategory,
@@ -329,11 +341,153 @@ export function businessSummary(data, period, { now = new Date(), gran = "auto" 
 export function businessData(tables, business) {
   const mine = (t) => live(tables[t]).filter((x) => x.businessId === business.id);
   return { business, sales: mine("sales"), payments: mine("payments"), obligations: mine("obligations"), expenses: mine("biz_expenses"), customers: mine("customers"), categories: mine("categories"), channels: mine("channels"),
-    transfers: live(tables.transfers).filter((t) => t.fromWorkspace === business.id || t.toWorkspace === business.id) };
+    transfers: live(tables.transfers).filter((t) => t.fromWorkspace === business.id || t.toWorkspace === business.id),
+    projectEntries: live(tables.project_entries).filter((e) => e.sourceWorkspace === business.id) };
 }
 export const DEFAULT_CHANNELS = ["Cash", "Bank transfer", "POS", "Mobile money", "Cheque", "Online payment", "Card"];
 export function channelsFor(data) { return [...new Set([...DEFAULT_CHANNELS, ...live(data.channels).map((c) => c.name)])]; }
-export function generalOverview({ personalTx, businesses, tables = {}, period, now = new Date() }) {
+
+function makeEmptyCurrencyBucket(currency) {
+  return {
+    currency,
+    assets: {
+      personalOwnCashMinor: 0,
+      earmarkedSavingsMinor: 0,
+      businessCashMinor: 0,
+      totalOwnCashMinor: 0,
+      customerCreditReceivableMinor: 0,
+      customerCreditPrincipalMinor: 0,
+      customerLoanReceivableMinor: 0,
+      customerLoanPrincipalMinor: 0,
+      customerReceivablesMinor: 0,
+      customerOverdueMinor: 0,
+      personalLendingReceivableMinor: 0,
+      personalLendingPrincipalMinor: 0,
+      personalLendingChargesMinor: 0,
+      personalLendingOverdueMinor: 0,
+      reimbursementsReceivableMinor: 0,
+      reimbursementsOverdueMinor: 0,
+      totalReceivablesMinor: 0,
+      totalAssetsMinor: 0,
+      thirdPartyCashHeldMinor: 0,
+      totalPhysicalCashMinor: 0,
+    },
+    liabilities: {
+      personalBorrowingPayableMinor: 0,
+      personalBorrowingPrincipalMinor: 0,
+      personalBorrowingChargesMinor: 0,
+      personalBorrowingOverdueMinor: 0,
+      totalLiabilitiesMinor: 0,
+      thirdPartyFundsLiabilityMinor: 0,
+      totalObligationsInclCustodialMinor: 0,
+    },
+    netWorthMinor: 0,
+    reconciliationCheckMinor: 0,
+  };
+}
+
+function finalizePositionBucket(b) {
+  const a = b.assets;
+  const l = b.liabilities;
+  a.totalOwnCashMinor = a.personalOwnCashMinor + a.businessCashMinor;
+  a.customerReceivablesMinor = a.customerCreditReceivableMinor + a.customerLoanReceivableMinor;
+  a.totalReceivablesMinor =
+    a.customerReceivablesMinor + a.personalLendingReceivableMinor + a.reimbursementsReceivableMinor;
+  a.totalAssetsMinor = a.totalOwnCashMinor + a.totalReceivablesMinor;
+  a.totalPhysicalCashMinor = a.totalOwnCashMinor + a.thirdPartyCashHeldMinor;
+  l.totalLiabilitiesMinor = l.personalBorrowingPayableMinor;
+  l.totalObligationsInclCustodialMinor = l.totalLiabilitiesMinor + l.thirdPartyFundsLiabilityMinor;
+  b.netWorthMinor = a.totalAssetsMinor - l.totalLiabilitiesMinor;
+  const physicalLessCustodial =
+    a.totalPhysicalCashMinor + a.totalReceivablesMinor - l.totalObligationsInclCustodialMinor;
+  b.reconciliationCheckMinor = physicalLessCustodial - b.netWorthMinor;
+  return b;
+}
+
+export function calculateFinancialPosition({
+  userCurrency = "NGN",
+  personalTx = [],
+  businesses = [],
+  tables = {},
+  now = new Date(),
+  period = null,
+}) {
+  const tr = live(tables.transfers);
+  const pl = personalLedgerSummary({
+    transactions: personalTx,
+    personalObligations: tables.personal_obligations || [],
+    personalRepayments: tables.personal_repayments || [],
+    externalProjects: tables.external_projects || [],
+    projectEntries: tables.project_entries || [],
+    transfers: tr,
+    period,
+    now,
+  });
+
+  const activeBusinesses = (businesses || []).filter((b) => !b.archived && !b.deleted);
+  const bucketsByCurrency = new Map();
+  const getBucket = (code) => {
+    const c = (code || userCurrency || "NGN").toUpperCase();
+    if (!bucketsByCurrency.has(c)) bucketsByCurrency.set(c, makeEmptyCurrencyBucket(c));
+    return bucketsByCurrency.get(c);
+  };
+
+  // Personal cash, personal borrowing, personal lending
+  const persBucket = getBucket(userCurrency);
+  persBucket.assets.personalOwnCashMinor = pl.userPersonalCashMinor;
+  persBucket.assets.earmarkedSavingsMinor = pl.earmarkedSavingsAllTimeMinor;
+  persBucket.assets.personalLendingReceivableMinor = pl.lentOutstandingMinor;
+  persBucket.assets.personalLendingPrincipalMinor = pl.lentPrincipalOutstandingMinor;
+  persBucket.assets.personalLendingChargesMinor = pl.lentChargesOutstandingMinor;
+  persBucket.assets.personalLendingOverdueMinor = pl.lentOverdueMinor;
+  persBucket.liabilities.personalBorrowingPayableMinor = pl.borrowedOutstandingMinor;
+  persBucket.liabilities.personalBorrowingPrincipalMinor = pl.borrowedPrincipalOutstandingMinor;
+  persBucket.liabilities.personalBorrowingChargesMinor = pl.borrowedChargesOutstandingMinor;
+  persBucket.liabilities.personalBorrowingOverdueMinor = pl.borrowedOverdueMinor;
+
+  // External projects & third-party held funds (grouped by each project's currency, defaulting to userCurrency)
+  for (const p of pl.projects || []) {
+    const pBucket = getBucket(p.currency || userCurrency);
+    pBucket.assets.reimbursementsReceivableMinor += p.outstandingReimbursementMinor || 0;
+    pBucket.assets.reimbursementsOverdueMinor += p.overdueReimbursementMinor || 0;
+    pBucket.assets.thirdPartyCashHeldMinor += p.heldBalanceMinor || 0;
+    pBucket.liabilities.thirdPartyFundsLiabilityMinor += p.heldBalanceMinor || 0;
+  }
+
+  // Active business workspaces (grouped by business currency)
+  const bizPeriod = period || { start: new Date(1970, 0, 1), end: addDays(sod(now), 36500) };
+  for (const b of activeBusinesses) {
+    const sum = businessSummary(businessData(tables, b), bizPeriod, { now });
+    const bBucket = getBucket(b.currency || userCurrency);
+    bBucket.assets.businessCashMinor += sum.cashPosition;
+    bBucket.assets.customerCreditReceivableMinor += sum.outstanding.creditMinor;
+    bBucket.assets.customerCreditPrincipalMinor += sum.outstanding.creditPrincipalMinor;
+    bBucket.assets.customerLoanReceivableMinor += sum.outstanding.loansMinor;
+    bBucket.assets.customerLoanPrincipalMinor += sum.outstanding.loansPrincipalMinor;
+    bBucket.assets.customerOverdueMinor += sum.overdue.minor;
+  }
+
+  const byCurrency = {};
+  for (const [code, b] of bucketsByCurrency.entries()) {
+    byCurrency[code] = finalizePositionBucket(b);
+  }
+  const currencies = Object.keys(byCurrency);
+  const primaryCode = (userCurrency || "NGN").toUpperCase();
+  const primary = byCurrency[primaryCode] || byCurrency[currencies[0]] || finalizePositionBucket(makeEmptyCurrencyBucket(primaryCode));
+
+  return {
+    primaryCurrency: primaryCode,
+    currencies,
+    hasMixedCurrencies: currencies.length > 1,
+    byCurrency,
+    assets: primary.assets,
+    liabilities: primary.liabilities,
+    netWorthMinor: primary.netWorthMinor,
+    reconciliationCheckMinor: primary.reconciliationCheckMinor,
+  };
+}
+
+export function generalOverview({ personalTx, businesses, tables = {}, period, now = new Date(), userCurrency = null }) {
   const inP = (iso) => inPeriod(iso, period);
   const tr = live(tables.transfers);
   const pl = personalLedgerSummary({
@@ -350,32 +504,59 @@ export function generalOverview({ personalTx, businesses, tables = {}, period, n
     income: pl.incomeMinor,
     expenses: pl.ordinaryExpenseMinor,
     savings: pl.savingsAllocatedMinor,
+    earmarkedSavingsAllTime: pl.earmarkedSavingsAllTimeMinor,
     net: pl.netCashFlowMinor,
     transfersIn: pl.transfersInMinor,
     transfersOut: pl.transfersOutMinor,
     balance: pl.userPersonalCashMinor,
     borrowedOutstanding: pl.borrowedOutstandingMinor,
+    borrowedPrincipalOutstanding: pl.borrowedPrincipalOutstandingMinor,
     borrowedOverdue: pl.borrowedOverdueMinor,
     lentOutstanding: pl.lentOutstandingMinor,
+    lentPrincipalOutstanding: pl.lentPrincipalOutstandingMinor,
     lentOverdue: pl.lentOverdueMinor,
     reimbursementReceivable: pl.reimbursementReceivableMinor,
+    reimbursementOverdue: pl.reimbursementOverdueMinor,
     thirdPartyHeld: pl.thirdPartyCashHeldMinor,
     totalCashOnHand: pl.totalCashOnHandMinor,
   };
-  const biz = businesses.filter((b) => !b.archived).map((b) => ({ business: b, summary: businessSummary(businessData(tables, b), period, { now }) }));
+  const activeBusinesses = (businesses || []).filter((b) => !b.archived);
+  const biz = activeBusinesses.map((b) => ({ business: b, summary: businessSummary(businessData(tables, b), period, { now }) }));
+  const primaryCurrency = (userCurrency || activeBusinesses[0]?.currency || "NGN").toUpperCase();
+  const position = calculateFinancialPosition({
+    userCurrency: primaryCurrency,
+    personalTx,
+    businesses: activeBusinesses,
+    tables,
+    now,
+    period,
+  });
+  const sameCurrencyBiz = biz.filter((x) => (x.business.currency || primaryCurrency).toUpperCase() === primaryCurrency);
+  const bizForCombined = position.hasMixedCurrencies ? sameCurrencyBiz : biz;
   return {
     personal,
     businesses: biz,
+    position,
+    hasMixedCurrencies: position.hasMixedCurrencies,
+    currencies: position.currencies,
     combined: {
-      income: personal.income + biz.reduce((a, x) => a + x.summary.revenue, 0),
-      expenses: personal.expenses + biz.reduce((a, x) => a + x.summary.expenses, 0),
-      businessProfit: biz.reduce((a, x) => a + x.summary.netProfit, 0),
-      outstandingCredit: biz.reduce((a, x) => a + x.summary.outstanding.totalMinor, 0),
+      income: personal.income + bizForCombined.reduce((a, x) => a + x.summary.revenue, 0),
+      expenses: personal.expenses + bizForCombined.reduce((a, x) => a + x.summary.expenses, 0),
+      businessProfit: bizForCombined.reduce((a, x) => a + x.summary.netProfit, 0),
+      outstandingCredit: bizForCombined.reduce((a, x) => a + x.summary.outstanding.totalMinor, 0),
       personalReceivables: pl.lentOutstandingMinor + pl.reimbursementReceivableMinor,
       personalLiabilities: pl.borrowedOutstandingMinor,
       thirdPartyHeld: pl.thirdPartyCashHeldMinor,
-      overdue: biz.reduce((a, x) => a + x.summary.overdue.minor, 0) + pl.lentOverdueMinor + pl.borrowedOverdueMinor,
-      cash: personal.balance + biz.reduce((a, x) => a + x.summary.cashPosition, 0),
+      overdue:
+        bizForCombined.reduce((a, x) => a + x.summary.overdue.minor, 0) +
+        pl.lentOverdueMinor +
+        pl.borrowedOverdueMinor +
+        pl.reimbursementOverdueMinor,
+      cash: personal.balance + bizForCombined.reduce((a, x) => a + x.summary.cashPosition, 0),
+      totalAssets: position.assets.totalAssetsMinor,
+      totalLiabilities: position.liabilities.totalLiabilitiesMinor,
+      netWorth: position.netWorthMinor,
+      hasMixedCurrencies: position.hasMixedCurrencies,
     },
     internalTransfers: sumMinor(tr.filter((t) => inP(t.date))),
   };

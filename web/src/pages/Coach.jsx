@@ -2,13 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, getLiveWsUrl } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useData } from "../lib/store.jsx";
+import { newId } from "../lib/id.js";
 import { useOnline } from "../lib/useOnline.js";
 import { answerLocally, buildAiContext } from "../lib/ai/assistant.js";
 import { businessData, businessSummary, generalOverview } from "../../../shared/business.js";
-import { resolvePeriod } from "../../../shared/periods.js";
+import { inPeriod, resolvePeriod } from "../../../shared/periods.js";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
+import { useToast } from "../components/Toast.jsx";
 
 const PERSONAL_SUGGESTIONS = [
   "How much did I spend this week?",
@@ -32,6 +34,33 @@ function providerLabel(status) {
     return status.hasAnthropic ? "Gemini AI (Claude fallback)" : "Gemini AI + on-device";
   }
   return "Claude AI + on-device";
+}
+
+function engineBadgeLabel(provider, legacyEngine) {
+  if (legacyEngine) return legacyEngine;
+  if (provider === "gemini-live") return "Gemini Live Voice";
+  if (provider === "gemini") return "Gemini AI";
+  if (provider === "anthropic") return "Claude AI";
+  if (provider === "online") return "Online AI";
+  return "On-device";
+}
+
+function formatConvDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
+
+function formatConvDateTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${formatConvDate(iso)} · ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 function encodePcm16Base64(float32) {
@@ -64,30 +93,42 @@ function decodePcm16ToFloat32(base64) {
 
 export default function Coach() {
   const { user } = useAuth();
+  const toast = useToast();
   const {
     transactions: txs,
     categories,
     budgets,
     goals,
     businesses,
+    personalLedger,
     tables,
+    aiConversations,
+    aiMessages,
+    appendAiMessages,
+    deleteAiConversation,
     fmt,
     ready,
   } = useData();
   const online = useOnline();
+
   const [aiStatus, setAiStatus] = useState({ enabled: false, liveVoice: false, primaryProvider: "on-device" });
+  const [aiUsage, setAiUsage] = useState(null);
+  const [geminiInfoOpen, setGeminiInfoOpen] = useState(false);
+
   const [workspaceId, setWorkspaceId] = useState("personal");
+  const [activeConvId, setActiveConvId] = useState(null);
+  const [startedFresh, setStartedFresh] = useState(false);
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [searchQ, setSearchQ] = useState("");
+  const [dateFilter, setDateFilter] = useState("all"); // all | today | this_week | this_month | custom
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      engine: "on-device",
-      text: "Hi! Ask me about your personal spending, budgets, goals, or start a live voice call to talk through your numbers in real time.",
-    },
-  ]);
+  const [pendingUserMsg, setPendingUserMsg] = useState(null);
 
-  // Live API (gemini-3.8-live) voice session state & refs
+  // Live API voice session state & refs
   const [voiceState, setVoiceState] = useState("idle"); // idle | connecting | active
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
@@ -107,21 +148,128 @@ export default function Coach() {
   const activeSourcesRef = useRef(new Set());
   const pendingInputRef = useRef("");
   const pendingOutputRef = useRef("");
+  const activeConvRef = useRef(null);
+  const [nowAnchor] = useState(() => new Date());
+
+  useEffect(() => {
+    activeConvRef.current = activeConvId;
+  }, [activeConvId]);
 
   const personalData = useMemo(() => ({ txs, categories, budgets, goals }), [txs, categories, budgets, goals]);
 
-  useEffect(() => {
-    if (online) {
-      api
-        .aiStatus()
-        .then((s) => setAiStatus(s || { enabled: false, liveVoice: false }))
-        .catch(() => setAiStatus({ enabled: false, liveVoice: false }));
-    }
+  const refreshStatusAndUsage = useCallback(() => {
+    if (!online) return;
+    api
+      .aiStatus()
+      .then((s) => setAiStatus(s || { enabled: false, liveVoice: false }))
+      .catch(() => setAiStatus({ enabled: false, liveVoice: false }));
+    api
+      .aiUsage()
+      .then((u) => setAiUsage(u || null))
+      .catch(() => {});
   }, [online]);
 
   useEffect(() => {
+    refreshStatusAndUsage();
+  }, [refreshStatusAndUsage]);
+
+  // Select most recent persisted conversation on first load unless user started a fresh chat
+  useEffect(() => {
+    if (!ready) return;
+    if (activeConvId && !aiConversations.some((c) => c.id === activeConvId)) {
+      setActiveConvId(null);
+    }
+    if (!activeConvId && !startedFresh && aiConversations.length > 0) {
+      const latest = aiConversations[0];
+      setActiveConvId(latest.id);
+      if (
+        latest.workspaceId === "personal" ||
+        latest.workspaceId === "consolidated" ||
+        businesses.some((b) => b.id === latest.workspaceId)
+      ) {
+        setWorkspaceId(latest.workspaceId);
+      }
+    }
+  }, [ready, activeConvId, startedFresh, aiConversations, businesses]);
+
+  const activeConversation = useMemo(
+    () => aiConversations.find((c) => c.id === activeConvId) || null,
+    [aiConversations, activeConvId]
+  );
+
+  const activeMessages = useMemo(() => {
+    const saved = activeConvId
+      ? aiMessages.filter((m) => m.conversationId === activeConvId)
+      : [];
+    const list = saved.map((m) => ({
+      id: m.id,
+      role: m.role,
+      text: m.content,
+      engine: engineBadgeLabel(m.provider),
+      createdAt: m.createdAt,
+    }));
+    if (pendingUserMsg && pendingUserMsg.convId === (activeConvId || pendingUserMsg.convId)) {
+      const alreadySaved = list.some(
+        (m) => m.role === "user" && m.text === pendingUserMsg.text && Math.abs(new Date(m.createdAt) - new Date(pendingUserMsg.createdAt)) < 15_000
+      );
+      if (!alreadySaved) {
+        list.push({
+          id: "pending-user",
+          role: "user",
+          text: pendingUserMsg.text,
+          createdAt: pendingUserMsg.createdAt,
+        });
+      }
+    }
+    if (list.length === 0) {
+      return [
+        {
+          id: "welcome",
+          role: "assistant",
+          engine: "On-device",
+          text: "Hi! Ask me about your personal spending, budgets, goals, business performance, or start a live voice call to talk through your numbers in real time.",
+        },
+      ];
+    }
+    return list;
+  }, [activeConvId, aiMessages, pendingUserMsg]);
+
+  const msgCountByConv = useMemo(() => {
+    const map = new Map();
+    for (const m of aiMessages) {
+      map.set(m.conversationId, (map.get(m.conversationId) || 0) + 1);
+    }
+    return map;
+  }, [aiMessages]);
+
+  const filteredConversations = useMemo(() => {
+    const ql = searchQ.trim().toLowerCase();
+    const filterPeriod = dateFilter !== "all" && dateFilter !== "custom" ? resolvePeriod(dateFilter, nowAnchor) : null;
+    const fromMs = customFrom ? new Date(`${customFrom}T00:00:00`).getTime() : null;
+    const toMs = customTo ? new Date(`${customTo}T23:59:59.999`).getTime() : null;
+
+    return aiConversations.filter((c) => {
+      const stamp = c.lastMessageAt || c.createdAt;
+      if (filterPeriod && !inPeriod(stamp, filterPeriod)) return false;
+      if (dateFilter === "custom" && (fromMs != null || toMs != null)) {
+        const ms = new Date(stamp).getTime();
+        if (fromMs != null && ms < fromMs) return false;
+        if (toMs != null && ms > toMs) return false;
+      }
+      if (ql) {
+        const matchesTitle = (c.title || "").toLowerCase().includes(ql);
+        const matchesMsg = aiMessages.some(
+          (m) => m.conversationId === c.id && (m.content || "").toLowerCase().includes(ql)
+        );
+        if (!matchesTitle && !matchesMsg) return false;
+      }
+      return true;
+    });
+  }, [aiConversations, aiMessages, searchQ, dateFilter, customFrom, customTo, nowAnchor]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, liveInputText, liveOutputText]);
+  }, [activeMessages.length, busy, liveInputText, liveOutputText]);
 
   const stopPlayback = useCallback(() => {
     for (const src of activeSourcesRef.current) {
@@ -185,10 +333,18 @@ export default function Coach() {
     const now = new Date();
     const period = resolvePeriod("this_month", now);
     if (workspaceId === "personal") {
-      return { workspace: "personal", ...buildAiContext(personalData, { now, currency: user.currency }) };
+      return {
+        workspace: "personal",
+        ...buildAiContext(personalData, { now, currency: user.currency }),
+        ownPersonalCashMinor: personalLedger.userPersonalCashMinor,
+        borrowedOutstandingMinor: personalLedger.borrowedOutstandingMinor,
+        lentOutstandingMinor: personalLedger.lentOutstandingMinor,
+        reimbursementReceivableMinor: personalLedger.reimbursementReceivableMinor,
+        thirdPartyCashHeldMinor: personalLedger.thirdPartyCashHeldMinor,
+      };
     }
     if (workspaceId === "consolidated") {
-      const ov = generalOverview({ personalTx: txs, businesses, tables, period, now });
+      const ov = generalOverview({ personalTx: txs, businesses, tables, period, now, userCurrency: user?.currency || "NGN" });
       return {
         workspace: "consolidated",
         currency: user.currency,
@@ -196,6 +352,7 @@ export default function Coach() {
         combined: ov.combined,
         businesses: ov.businesses.map((b) => ({
           name: b.business.name,
+          currency: b.business.currency,
           revenueMinor: b.summary.revenue,
           cashCollectedMinor: b.summary.cashIn,
           expensesMinor: b.summary.expenses,
@@ -347,13 +504,26 @@ export default function Coach() {
           const userSpoken = pendingInputRef.current.trim();
           const modelSpoken = pendingOutputRef.current.trim();
           if (userSpoken || modelSpoken) {
-            setMessages((prev) => {
-              const next = [...prev];
-              if (userSpoken) next.push({ role: "user", text: userSpoken });
-              if (modelSpoken) {
-                next.push({ role: "assistant", engine: "Gemini Live Voice", text: modelSpoken });
+            const convTarget = activeConvRef.current || newId();
+            const entries = [];
+            if (userSpoken) entries.push({ role: "user", content: userSpoken, createdAt: new Date().toISOString() });
+            if (modelSpoken) {
+              entries.push({
+                role: "assistant",
+                content: modelSpoken,
+                provider: "gemini-live",
+                model: aiStatus.liveModel || null,
+                createdAt: new Date(Date.now() + 5).toISOString(),
+              });
+            }
+            appendAiMessages(convTarget, entries, {
+              workspaceId,
+              titleIfPlaceholder: userSpoken || "Live Voice Conversation",
+            }).then((savedId) => {
+              if (savedId) {
+                setActiveConvId(savedId);
+                setStartedFresh(false);
               }
-              return next;
             });
           }
           pendingInputRef.current = "";
@@ -420,7 +590,7 @@ export default function Coach() {
     const now = new Date();
     const period = resolvePeriod("this_month", now);
     if (workspaceId === "consolidated") {
-      const ov = generalOverview({ personalTx: txs, businesses, tables, period, now });
+      const ov = generalOverview({ personalTx: txs, businesses, tables, period, now, userCurrency: user?.currency || "NGN" });
       return `Consolidated snapshot: ${businesses.length} active business(es), business profit ${(ov.combined.businessProfit / 100).toLocaleString()} and outstanding credit ${(ov.combined.outstandingCredit / 100).toLocaleString()} (${(ov.combined.overdue / 100).toLocaleString()} overdue). Connect online AI for deeper narrative analysis.`;
     }
     const biz = businesses.find((b) => b.id === workspaceId);
@@ -429,22 +599,69 @@ export default function Coach() {
     return `${biz.name} (this month): Revenue ${(s.revenue / 100).toLocaleString()}, cash collected ${(s.cashIn / 100).toLocaleString()}, expenses ${(s.expenses / 100).toLocaleString()}, net profit ${(s.netProfit / 100).toLocaleString()}, outstanding receivables ${(s.outstanding.totalMinor / 100).toLocaleString()} (${s.overdue.count} overdue).`;
   }
 
+  function startNewConversation() {
+    setActiveConvId(null);
+    setStartedFresh(true);
+    setPendingUserMsg(null);
+    setHistoryDrawerOpen(false);
+  }
+
+  function openConversation(conv) {
+    setActiveConvId(conv.id);
+    setStartedFresh(false);
+    setPendingUserMsg(null);
+    if (
+      conv.workspaceId === "personal" ||
+      conv.workspaceId === "consolidated" ||
+      businesses.some((b) => b.id === conv.workspaceId)
+    ) {
+      setWorkspaceId(conv.workspaceId);
+    }
+    setHistoryDrawerOpen(false);
+  }
+
+  async function handleDeleteConversation(e, conv) {
+    e.stopPropagation();
+    await deleteAiConversation(conv.id);
+    if (activeConvId === conv.id) {
+      setActiveConvId(null);
+      setStartedFresh(true);
+    }
+    toast.info("Conversation removed from history");
+  }
+
   async function ask(question) {
     const q = question.trim();
     if (!q || busy) return;
     setInput("");
     setBusy(true);
-    setMessages((m) => [...m, { role: "user", text: q }]);
+
+    const targetConvId = activeConvId || newId();
+    const userCreatedAt = new Date().toISOString();
+    setPendingUserMsg({ convId: targetConvId, text: q, createdAt: userCreatedAt });
+
+    const priorTurns = activeConvId
+      ? aiMessages
+          .filter((m) => m.conversationId === activeConvId)
+          .slice(-8)
+          .map((m) => ({ role: m.role, text: m.content }))
+      : [];
 
     let reply = null;
-    let engine = "on-device";
+    let provider = "on-device";
+    let model = null;
+
     if (online && aiStatus.enabled) {
       try {
-        const r = await api.aiChat(q, buildWorkspaceContext(), workspaceId);
+        const r = await api.aiChat(q, buildWorkspaceContext(), workspaceId, priorTurns);
         if (r?.reply) {
           reply = r.reply;
-          engine = r.provider === "gemini" ? "Gemini AI" : r.provider === "anthropic" ? "Claude AI" : "Online AI";
+          provider = r.provider || "online";
+          model = r.model || null;
         } else if (r?.fallback) {
+          if (r.quotaExceeded) {
+            toast.info(r.notice || "Monthly cloud AI quota reached — using on-device AI.");
+          }
           setAiStatus((prev) => ({
             ...prev,
             enabled: false,
@@ -456,25 +673,61 @@ export default function Coach() {
         // fall through to on-device
       }
     }
+
     if (!reply) {
       reply = workspaceId === "personal" ? answerLocally(q, personalData, { fmt }) : localBusinessFallback(q);
+      provider = "on-device";
     }
-    setMessages((m) => [...m, { role: "assistant", engine, text: reply }]);
+
+    const assistantCreatedAt = new Date(Math.max(Date.now(), new Date(userCreatedAt).getTime() + 10)).toISOString();
+    const savedId = await appendAiMessages(
+      targetConvId,
+      [
+        { role: "user", content: q, createdAt: userCreatedAt },
+        { role: "assistant", content: reply, provider, model, createdAt: assistantCreatedAt },
+      ],
+      { workspaceId, titleIfPlaceholder: q }
+    );
+    setActiveConvId(savedId || targetConvId);
+    setStartedFresh(false);
+    setPendingUserMsg(null);
     setBusy(false);
+    if (online) {
+      api.aiUsage().then((u) => setAiUsage(u || null)).catch(() => {});
+    }
   }
 
   if (!ready) return <PageSkeleton />;
 
   const suggestions = workspaceId === "personal" ? PERSONAL_SUGGESTIONS : BUSINESS_SUGGESTIONS;
+  const workspaceLabel = (ws) => {
+    if (!ws || ws === "personal") return "Personal";
+    if (ws === "consolidated") return "Consolidated";
+    return businesses.find((b) => b.id === ws)?.name || "Business";
+  };
 
   return (
     <div className="page">
       <div className="page__header">
         <div>
-          <p className="eyebrow">Ask anything</p>
+          <p className="eyebrow">Persistent Multi-Turn Assistant</p>
           <h1>AI Coach</h1>
         </div>
         <div className="coach-toolbar">
+          <button
+            type="button"
+            className="btn btn--ghost btn--small coach-history-toggle"
+            onClick={() => setHistoryDrawerOpen((v) => !v)}
+          >
+            History ({aiConversations.length})
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary btn--small"
+            onClick={startNewConversation}
+          >
+            <Icon name="plus" size={14} /> New conversation
+          </button>
           <label className="coach-ws-select">
             <span className="sr-only">Workspace context</span>
             <Select
@@ -490,9 +743,15 @@ export default function Coach() {
               ))}
             </Select>
           </label>
-          <span className={`engine-status ${online && aiStatus.enabled ? "engine-status--online" : ""}`}>
-            {online ? providerLabel(aiStatus) : "Offline — on-device AI"}
-          </span>
+          <button
+            type="button"
+            className={`engine-status engine-status--btn ${online && aiStatus.enabled ? "engine-status--online" : ""}`}
+            onClick={() => setGeminiInfoOpen(true)}
+            title="Inspect Gemini connection, privacy controls, and integration options"
+          >
+            <Icon name="info" size={14} />
+            <span>{online ? providerLabel(aiStatus) : "Offline — on-device AI"}</span>
+          </button>
         </div>
       </div>
 
@@ -571,34 +830,245 @@ export default function Coach() {
         )}
       </section>
 
-      <section className="panel chat">
-        <div className="chat__log">
-          {messages.map((m, i) => (
-            <div key={i} className={`bubble bubble--${m.role}`}>
-              <div className="bubble__text">{m.text}</div>
-              {m.role === "assistant" && (
-                <div className="bubble__engine">
-                  {m.engine === "on-device" ? "⚡ On-device" : `✨ ${m.engine}`}
-                </div>
-              )}
+      <div className="coach-shell">
+        <aside
+          className={`panel coach-history ${historyDrawerOpen ? "coach-history--open" : ""}`}
+          aria-label="Conversation history"
+        >
+          <div className="panel__head" style={{ marginBottom: 10 }}>
+            <h2 style={{ margin: 0 }}>Conversations ({aiConversations.length})</h2>
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              onClick={startNewConversation}
+            >
+              <Icon name="plus" size={14} /> New
+            </button>
+          </div>
+
+          <div className="coach-history__filters">
+            <span className="filters__searchwrap">
+              <Icon name="search" size={15} />
+              <input
+                className="filters__search"
+                placeholder="Search conversations…"
+                aria-label="Search conversations"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+              />
+            </span>
+            <Select
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+              aria-label="Filter conversations by date"
+            >
+              <option value="all">All dates</option>
+              <option value="today">Today</option>
+              <option value="this_week">This week</option>
+              <option value="this_month">This month</option>
+              <option value="custom">Custom date range</option>
+            </Select>
+            {dateFilter === "custom" && (
+              <div className="filters__dates">
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="Conversation filter start date"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                />
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="Conversation filter end date"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
+          {filteredConversations.length === 0 ? (
+            <p className="muted" style={{ marginTop: 12 }}>
+              {aiConversations.length === 0
+                ? "Your saved conversations will appear here automatically."
+                : "No conversations match your current date or search filter."}
+            </p>
+          ) : (
+            <ul className="coach-conv-list">
+              {filteredConversations.map((c) => {
+                const isActive = c.id === activeConvId;
+                const count = msgCountByConv.get(c.id) || 0;
+                return (
+                  <li key={c.id} className={`coach-conv-item ${isActive ? "coach-conv-item--active" : ""}`}>
+                    <button
+                      type="button"
+                      className="coach-conv-item__btn"
+                      onClick={() => openConversation(c)}
+                    >
+                      <strong className="coach-conv-item__title">{c.title}</strong>
+                      <span className="coach-conv-item__meta">
+                        <span>{formatConvDateTime(c.lastMessageAt || c.createdAt)}</span>
+                        <span>{workspaceLabel(c.workspaceId)} · {count} msg{count === 1 ? "" : "s"}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="coach-conv-item__del"
+                      aria-label={`Delete conversation ${c.title}`}
+                      onClick={(e) => handleDeleteConversation(e, c)}
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </aside>
+
+        <section className="panel chat">
+          <div className="chat__thread-bar">
+            <div className="chat__thread-info">
+              <strong>{activeConversation ? activeConversation.title : "New conversation"}</strong>
+              <small>
+                {activeConversation
+                  ? `Started ${formatConvDate(activeConversation.createdAt)} · ${workspaceLabel(activeConversation.workspaceId)}`
+                  : `${workspaceLabel(workspaceId)} workspace · Ready for your question`}
+              </small>
             </div>
-          ))}
-          {busy && <div className="bubble bubble--assistant"><div className="bubble__text muted">Thinking…</div></div>}
-          <div ref={endRef} />
+            {aiUsage && (
+              <button
+                type="button"
+                className="chat__quota-btn"
+                onClick={() => setGeminiInfoOpen(true)}
+              >
+                {aiUsage.monthlyRequests}/{aiUsage.monthlyLimit} monthly cloud queries ({aiUsage.planName})
+              </button>
+            )}
+          </div>
+
+          <div className="chat__log">
+            {activeMessages.map((m) => (
+              <div key={m.id} className={`bubble bubble--${m.role}`}>
+                <div className="bubble__text">{m.text}</div>
+                {m.role === "assistant" && (
+                  <div className="bubble__engine">
+                    {m.engine === "On-device" ? "⚡ On-device" : `✨ ${m.engine}`}
+                    {m.createdAt ? ` · ${formatConvDateTime(m.createdAt)}` : ""}
+                  </div>
+                )}
+              </div>
+            ))}
+            {busy && <div className="bubble bubble--assistant"><div className="bubble__text muted">Thinking…</div></div>}
+            <div ref={endRef} />
+          </div>
+
+          <div className="chat__chips">
+            {suggestions.map((s) => (
+              <button key={s} type="button" className="chip" onClick={() => ask(s)}>{s}</button>
+            ))}
+          </div>
+          <form className="chat__input" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder={activeConversation ? "Continue this conversation…" : "Ask about your finances…"}
+            />
+            <button className="btn btn--primary" disabled={busy || !input.trim()}>Send</button>
+          </form>
+          <p className="muted">
+            Privacy: conversations save privately to your synced ledger. Online Gemini AI receives only a numeric summary of your selected workspace — never raw notes, passwords, or customer private details.
+          </p>
+        </section>
+      </div>
+
+      {geminiInfoOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Gemini Account and Integration Options"
+          onClick={() => setGeminiInfoOpen(false)}
+        >
+          <div className="modal-card modal-card--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">AI Architecture &amp; Access Controls</p>
+                <h2 style={{ margin: 0 }}>Gemini Account &amp; Integration Options</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                aria-label="Close Gemini info"
+                onClick={() => setGeminiInfoOpen(false)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+
+            <div className="gemini-info-stack">
+              <div className="gemini-info-card">
+                <strong>Current Connection &amp; Plan Usage</strong>
+                <ul>
+                  <li>
+                    <span>Primary online engine:</span>{" "}
+                    <b>{aiStatus.hasGemini ? "Gemini Text & Gemini Live Voice" : aiStatus.hasAnthropic ? "Claude Fallback" : "On-device AI only"}</b>
+                  </li>
+                  <li>
+                    <span>Authentication &amp; secret handling:</span>{" "}
+                    <b>Server-side API credentials only (never stored in browser code)</b>
+                  </li>
+                  <li>
+                    <span>Context sent to AI:</span>{" "}
+                    <b>Numeric workspace totals only (never raw transaction notes or customer contacts)</b>
+                  </li>
+                  {aiUsage && (
+                    <li>
+                      <span>Your {aiUsage.planName} allowance:</span>{" "}
+                      <b>{aiUsage.monthlyRequests} / {aiUsage.monthlyLimit} cloud requests used this month</b>
+                    </li>
+                  )}
+                </ul>
+              </div>
+
+              <div className="gemini-info-card gemini-info-card--notice">
+                <strong>Important distinction: Consumer Gemini vs. Gemini API</strong>
+                <p>
+                  Signing in with Google authenticates your Datamesolution Finance identity only. Google does not provide an OAuth API to spend a user&apos;s personal <em>gemini.google.com</em> or Google One AI Premium subscription inside third-party apps. We never ask for your Google password or expose API keys on the frontend.
+                </p>
+              </div>
+
+              <div className="gemini-info-options">
+                <div>
+                  <strong>1. Built-in Managed Quota (Active)</strong>
+                  <p className="muted">
+                    Uses the app&apos;s secure backend Gemini API key up to your subscription allowance ({aiUsage?.monthlyLimit || 25} queries/month on Free, higher on paid tiers), with zero setup or unexpected Google Cloud bills for you.
+                  </p>
+                </div>
+                <div>
+                  <strong>2. Server-Managed Deployment Key</strong>
+                  <p className="muted">
+                    For dedicated or self-hosted deployments, an administrator sets <code>GEMINI_API_KEY</code> in server secrets so Gemini usage bills cleanly under that Google Cloud project&apos;s own limits.
+                  </p>
+                </div>
+                <div>
+                  <strong>3. Offline On-Device Financial AI</strong>
+                  <p className="muted">
+                    Always included free of charge when offline or when your monthly cloud allowance is reached — computes answers strictly on your device.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="modal-card__foot">
+              <button type="button" className="btn btn--primary" onClick={() => setGeminiInfoOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
         </div>
-        <div className="chat__chips">
-          {suggestions.map((s) => (
-            <button key={s} type="button" className="chip" onClick={() => ask(s)}>{s}</button>
-          ))}
-        </div>
-        <form className="chat__input" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
-          <input value={input} onChange={(e) => setInput(e.target.value)} placeholder="Ask about your finances…" />
-          <button className="btn btn--primary" disabled={busy || !input.trim()}>Send</button>
-        </form>
-        <p className="muted">
-          Privacy: on-device AI runs locally. Online Gemini text &amp; live voice (with Claude text fallback) receive only a numeric summary of your selected workspace — never raw transaction notes or customer private details.
-        </p>
-      </section>
+      )}
     </div>
   );
 }

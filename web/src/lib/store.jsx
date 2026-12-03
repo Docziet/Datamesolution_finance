@@ -8,6 +8,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { api, hasAuthSession } from "../api.js";
 import { businessData } from "../../../shared/business.js";
 import {
+  buildBusinessUpdate,
   buildCustomer,
   buildSale,
   buildExpense,
@@ -67,6 +68,12 @@ export function DataProvider({ children }) {
     next.project_entries = [...next.project_entries].sort((x, y) => y.date.localeCompare(x.date));
     next.businesses = [...next.businesses].sort((x, y) => x.name.localeCompare(y.name));
     next.customers = [...next.customers].sort((x, y) => x.name.localeCompare(y.name));
+    next.ai_conversations = [...(next.ai_conversations || [])].sort((x, y) =>
+      String(y.lastMessageAt || y.createdAt || "").localeCompare(String(x.lastMessageAt || x.createdAt || ""))
+    );
+    next.ai_messages = [...(next.ai_messages || [])].sort((x, y) =>
+      String(x.createdAt || "").localeCompare(String(y.createdAt || ""))
+    );
 
     setTables(next);
     if (savedWs) setActiveWorkspaceState(savedWs);
@@ -419,6 +426,8 @@ export function DataProvider({ children }) {
 
       // --- Business workspaces & accounting operations ---
       async addBusiness(fields) {
+        const cleanName = String(fields?.name || "").trim();
+        if (!cleanName) throw new Error("Business name cannot be empty.");
         const biz = await save("businesses", {
           kind: "Retail / Services",
           currency: user?.currency || "NGN",
@@ -426,14 +435,23 @@ export function DataProvider({ children }) {
           accounting: "accrual",
           fyStartMonth: 1,
           archived: 0,
+          paymentDetails: null,
+          reminderTemplates: null,
           ...fields,
+          name: cleanName,
         });
         recordAudit(biz.id, "business.created", "business", biz.id, `Created business workspace ${biz.name}`);
+        syncNow().catch(() => {});
         return biz;
       },
       async updateBusiness(id, patch) {
-        const biz = await save("businesses", { id, ...patch });
-        recordAudit(id, "business.updated", "business", id, `Updated business ${biz.name}`);
+        const existing = tables.businesses.find((b) => b.id === id) || (await get("businesses", id));
+        const res = buildBusinessUpdate(existing, patch);
+        if (!res.ok) throw new Error(res.error);
+        const rec = res.records[0].record;
+        const biz = await save("businesses", rec);
+        recordAudit(id, "business.updated", "business", id, `Updated business profile (${biz.name})`);
+        await syncNow().catch(() => false);
         return biz;
       },
 
@@ -655,6 +673,90 @@ export function DataProvider({ children }) {
         }),
 
       markNotificationRead: (id) => save("notifications", { id, read: 1 }),
+
+      // --- Persistent AI Coach conversations & messages ---
+      async createAiConversation({ workspaceId = "personal", title = "New conversation" } = {}) {
+        const nowIso = new Date().toISOString();
+        const cleanTitle = String(title || "New conversation").trim().slice(0, 140) || "New conversation";
+        return save("ai_conversations", {
+          workspaceId: String(workspaceId || "personal").slice(0, 120),
+          title: cleanTitle,
+          lastMessageAt: nowIso,
+          createdAt: nowIso,
+        });
+      },
+      async renameAiConversation(id, title) {
+        const cleanTitle = String(title || "").trim().slice(0, 140);
+        if (!cleanTitle) throw new Error("Conversation title cannot be empty.");
+        return save("ai_conversations", { id, title: cleanTitle });
+      },
+      async appendAiMessages(conversationId, entries = [], { workspaceId, titleIfPlaceholder } = {}) {
+        const cleanEntries = (entries || []).filter((e) => e && String(e.content || "").trim());
+        if (!cleanEntries.length) return null;
+        let conv = tables.ai_conversations.find((c) => c.id === conversationId) || (await get("ai_conversations", conversationId));
+        const nowMs = Date.now();
+        const baseIso = new Date(nowMs).toISOString();
+        const records = [];
+        const targetId = conv?.id || conversationId || newId();
+        const derivedTitle = String(
+          titleIfPlaceholder ||
+            cleanEntries.find((e) => e.role === "user")?.content ||
+            "New conversation"
+        )
+          .trim()
+          .slice(0, 90);
+        const shouldReplaceTitle =
+          !conv || !conv.title || conv.title === "New conversation" || conv.title === "Live Voice Conversation";
+        const lastIso = cleanEntries[cleanEntries.length - 1]?.createdAt || baseIso;
+
+        records.push({
+          table: "ai_conversations",
+          record: {
+            ...(conv || { createdAt: baseIso }),
+            id: targetId,
+            workspaceId: String(workspaceId || conv?.workspaceId || "personal").slice(0, 120),
+            title: shouldReplaceTitle && derivedTitle ? derivedTitle : conv?.title || derivedTitle || "Conversation",
+            lastMessageAt: lastIso,
+            updatedAt: Math.max(nowMs, (conv?.updatedAt || 0) + 1),
+            deleted: 0,
+          },
+        });
+
+        cleanEntries.forEach((entry, idx) => {
+          records.push({
+            table: "ai_messages",
+            record: {
+              id: entry.id || newId(),
+              conversationId: targetId,
+              role: entry.role === "user" ? "user" : "assistant",
+              content: String(entry.content || "").trim().slice(0, 3900),
+              provider: entry.provider ? String(entry.provider).slice(0, 80) : null,
+              model: entry.model ? String(entry.model).slice(0, 80) : null,
+              createdAt: entry.createdAt || new Date(nowMs + idx + 1).toISOString(),
+              updatedAt: nowMs + idx + 1,
+              deleted: 0,
+            },
+          });
+        });
+
+        await commitBatch(records);
+        return targetId;
+      },
+      async deleteAiConversation(id) {
+        const msgs = tables.ai_messages.filter((m) => m.conversationId === id);
+        for (const m of msgs) {
+          const prevMsg = await get("ai_messages", m.id);
+          if (prevMsg) {
+            await put("ai_messages", {
+              ...prevMsg,
+              deleted: 1,
+              updatedAt: Math.max(Date.now(), (prevMsg.updatedAt || 0) + 1),
+              dirty: 1,
+            });
+          }
+        }
+        await remove("ai_conversations", id);
+      },
     }),
     [save, remove, commitBatch, setActiveWorkspace, recordAudit, tables, user?.currency]
   );
@@ -720,6 +822,8 @@ export function DataProvider({ children }) {
       transfers: tables.transfers,
       notifications: tables.notifications,
       reminderLogs: tables.reminder_log,
+      aiConversations: tables.ai_conversations || [],
+      aiMessages: tables.ai_messages || [],
       fmt,
       model,
       ...actions,

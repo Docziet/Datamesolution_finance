@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { budgetPeriodReport } from "./budgets.js";
-import { buildDashboardAlerts, buildDashboardOverview } from "./overview.js";
+import {
+  buildCustomerReceivablesSummary,
+  buildDashboardAlerts,
+  buildDashboardOverview,
+  buildEightWeekTrend,
+  buildTopCategories,
+} from "./overview.js";
 import { buildCustomer, buildSale } from "./ops.js";
 import { buildExternalProject, buildPersonalObligation, buildProjectEntry } from "./ledger.js";
 import { resolvePeriod } from "./periods.js";
@@ -245,3 +251,211 @@ test("buildDashboardOverview and buildDashboardAlerts strictly isolate workspace
   });
   assert.ok(rawAlerts.length >= 4);
 });
+
+test("buildDashboardOverview respects personal-to-business transfers and computes personal overdue receivables", () => {
+  const now = new Date("2026-11-26T12:00:00.000Z");
+  const period = resolvePeriod("this_month", now);
+  const biz = {
+    id: "biz-tr-0001",
+    name: "Studio Ops",
+    kind: "Services",
+    currency: "NGN",
+    accounting: "accrual",
+    openingBalanceMinor: 0,
+    deleted: 0,
+  };
+  const transactions = [
+    { id: "tx-sal", type: "income", amount: 100_000, amountMinor: 10_000_000, date: "2026-11-02T10:00:00.000Z", deleted: 0, cancelled: 0 },
+  ];
+  const transfers = [
+    { id: "tr-cap", fromWorkspace: "personal", toWorkspace: biz.id, amountMinor: 4_000_000, date: "2026-11-08T10:00:00.000Z", deleted: 0 },
+  ];
+  const lentOverdue = buildPersonalObligation({
+    id: "pob-lent-late",
+    kind: "lent",
+    counterparty: "Seyi",
+    principalMinor: 1_500_000,
+    issuedDate: "2026-11-01T10:00:00.000Z",
+    dueDate: "2026-11-10T10:00:00.000Z", // overdue as of Nov 26
+  }).records[0].record;
+  const proj = buildExternalProject({
+    id: "proj-late",
+    name: "Site Visit",
+    sponsor: "Client A",
+    kind: "reimbursable_project",
+    currency: "NGN",
+  }).records[0].record;
+  const projExp1 = buildProjectEntry(
+    {
+      projectId: "proj-late",
+      entryKind: "expense_paid",
+      description: "Hotel",
+      amountMinor: 2_000_000,
+      date: "2026-11-03T10:00:00.000Z",
+      dueDate: "2026-11-12T10:00:00.000Z", // overdue
+    },
+    { projects: [proj], entries: [], now }
+  ).records[0].record;
+  const projReimb = buildProjectEntry(
+    {
+      projectId: "proj-late",
+      entryKind: "reimbursement_received",
+      description: "Partial",
+      amountMinor: 500_000,
+      date: "2026-11-15T10:00:00.000Z",
+    },
+    { projects: [proj], entries: [projExp1], now }
+  ).records[0].record;
+
+  const pers = buildDashboardOverview({
+    scope: "personal",
+    userCurrency: "NGN",
+    period,
+    transactions,
+    personalObligations: [lentOverdue],
+    personalRepayments: [],
+    externalProjects: [proj],
+    projectEntries: [projExp1, projReimb],
+    businesses: [biz],
+    tables: { transfers },
+    now,
+  });
+
+  // Personal cash = ₦100k income - ₦40k transfer to biz - ₦15k lent - ₦20k proj + ₦5k reimb = ₦30,000
+  assert.equal(pers.metrics.availableBalanceMinor, 3_000_000);
+  // Overdue receivables = ₦15k lent + ₦15k remaining overdue reimbursement = ₦30,000
+  assert.equal(pers.metrics.receivablesMinor, 3_000_000);
+  assert.equal(pers.metrics.overdueReceivablesMinor, 3_000_000);
+  assert.equal(pers.metrics.incomeMinor, 10_000_000); // transfer excluded from income
+  assert.equal(pers.metrics.expenseMinor, 0); // transfer & lending & reimbursable expense excluded from expense
+
+  const comb = buildDashboardOverview({
+    scope: "combined",
+    userCurrency: "NGN",
+    period,
+    transactions,
+    personalObligations: [lentOverdue],
+    personalRepayments: [],
+    externalProjects: [proj],
+    projectEntries: [projExp1, projReimb],
+    businesses: [biz],
+    tables: { transfers },
+    now,
+  });
+  // Combined cash = ₦30k personal + ₦40k business = ₦70k (₦40k transfer neither duplicated nor lost!)
+  assert.equal(comb.metrics.availableBalanceMinor, 7_000_000);
+  assert.equal(comb.metrics.totalAssetsMinor, 10_000_000); // ₦70k cash + ₦30k receivables
+  assert.equal(comb.metrics.netWorthMinor, 10_000_000);
+});
+
+test("buildEightWeekTrend builds 8 scoped weekly buckets excluding transfers and borrowing/lending", () => {
+  const now = new Date("2026-11-26T12:00:00.000Z"); // Thursday
+  const biz = { id: "biz-w1", name: "Retail Co", currency: "NGN", deleted: 0 };
+  const transactions = [
+    // Current week (Mon Nov 23 - Sun Nov 29)
+    { id: "t1", type: "income", amountMinor: 15_000_000, date: "2026-11-24T09:00:00.000Z", deleted: 0, cancelled: 0 },
+    { id: "t2", type: "expense", amountMinor: 4_000_000, date: "2026-11-25T09:00:00.000Z", deleted: 0, cancelled: 0 },
+    // Two weeks ago (Mon Nov 9 - Sun Nov 15)
+    { id: "t3", type: "expense", amountMinor: 2_500_000, date: "2026-11-11T09:00:00.000Z", deleted: 0, cancelled: 0 },
+    // Reversed transaction should be ignored
+    { id: "t4", type: "expense", amountMinor: 9_000_000, date: "2026-11-24T12:00:00.000Z", deleted: 0, cancelled: 0 },
+    { id: "t5", type: "expense", amountMinor: 9_000_000, reversalOf: "t4", date: "2026-11-24T13:00:00.000Z", deleted: 0, cancelled: 0 },
+  ];
+  const tables = {
+    sales: [{ id: "s1", businessId: "biz-w1", totalMinor: 8_000_000, date: "2026-11-25T10:00:00.000Z", deleted: 0, cancelled: false }],
+    biz_expenses: [{ id: "e1", businessId: "biz-w1", amountMinor: 1_500_000, date: "2026-11-24T10:00:00.000Z", deleted: 0 }],
+    transfers: [{ id: "tr1", fromWorkspace: "personal", toWorkspace: "biz-w1", amountMinor: 5_000_000, date: "2026-11-25T11:00:00.000Z", deleted: 0 }],
+  };
+
+  const personalTrend = buildEightWeekTrend({ scope: "personal", userCurrency: "NGN", transactions, businesses: [biz], tables, now });
+  assert.equal(personalTrend.length, 8);
+  assert.equal(personalTrend[7].incomeMinor, 15_000_000);
+  assert.equal(personalTrend[7].expenseMinor, 4_000_000);
+  assert.equal(personalTrend[5].expenseMinor, 2_500_000);
+
+  const bizTrend = buildEightWeekTrend({ scope: `business:${biz.id}`, userCurrency: "NGN", transactions, businesses: [biz], tables, now });
+  assert.equal(bizTrend[7].incomeMinor, 8_000_000);
+  assert.equal(bizTrend[7].expenseMinor, 1_500_000);
+  assert.equal(bizTrend[5].expenseMinor, 0);
+
+  const combinedTrend = buildEightWeekTrend({ scope: "combined", userCurrency: "NGN", transactions, businesses: [biz], tables, now });
+  assert.equal(combinedTrend[7].incomeMinor, 23_000_000);
+  assert.equal(combinedTrend[7].expenseMinor, 5_500_000);
+});
+
+test("buildTopCategories and buildCustomerReceivablesSummary compute accurate scoped totals", () => {
+  const now = new Date("2026-11-26T12:00:00.000Z");
+  const thisMonth = resolvePeriod("this_month", now);
+  const lastMonth = resolvePeriod("last_month", now);
+  const categories = [
+    { id: "c-food", name: "Food", color: "#dc2626" },
+    { id: "c-data", name: "Data", color: "#393185" },
+  ];
+  const biz = { id: "biz-c1", name: "DataShop", currency: "NGN", deleted: 0 };
+  const transactions = [
+    { id: "p1", type: "expense", categoryId: "c-food", amountMinor: 6_000_000, date: "2026-11-10T10:00:00.000Z", deleted: 0 },
+    { id: "p2", type: "expense", categoryId: "c-data", amountMinor: 2_000_000, date: "2026-11-12T10:00:00.000Z", deleted: 0 },
+    { id: "p3", type: "expense", categoryId: "c-data", amountMinor: 5_000_000, date: "2026-10-15T10:00:00.000Z", deleted: 0 },
+  ];
+  const tables = {
+    categories: [{ id: "bc-rent", businessId: "biz-c1", name: "Rent", color: "#f59e0b" }],
+    biz_expenses: [
+      { id: "be1", businessId: "biz-c1", categoryId: "bc-rent", amountMinor: 4_000_000, date: "2026-11-05T10:00:00.000Z", deleted: 0 },
+    ],
+    customers: [{ id: "cust-1", businessId: "biz-c1", name: "Tunde", deleted: 0 }],
+    obligations: [
+      {
+        id: "ob-overdue",
+        businessId: "biz-c1",
+        customerId: "cust-1",
+        kind: "credit_sale",
+        principalMinor: 5_000_000,
+        issuedDate: "2026-11-01T10:00:00.000Z",
+        dueDate: "2026-11-15T10:00:00.000Z",
+        deleted: 0,
+      },
+      {
+        id: "ob-current",
+        businessId: "biz-c1",
+        customerId: "cust-1",
+        kind: "cash_loan",
+        principalMinor: 3_000_000,
+        issuedDate: "2026-11-20T10:00:00.000Z",
+        dueDate: "2026-12-05T10:00:00.000Z",
+        deleted: 0,
+      },
+    ],
+    payments: [
+      { id: "pay-1", businessId: "biz-c1", obligationId: "ob-overdue", amountMinor: 1_000_000, date: "2026-11-10T10:00:00.000Z", deleted: 0 },
+    ],
+  };
+
+  const pCatsNov = buildTopCategories({ scope: "personal", period: thisMonth, transactions, categories, businesses: [biz], tables });
+  assert.equal(pCatsNov.totalExpenseMinor, 8_000_000);
+  assert.equal(pCatsNov.items[0].name, "Food");
+  assert.equal(pCatsNov.items[0].pct, 75);
+  assert.equal(pCatsNov.items[1].name, "Data");
+  assert.equal(pCatsNov.items[1].pct, 25);
+
+  const pCatsOct = buildTopCategories({ scope: "personal", period: lastMonth, transactions, categories, businesses: [biz], tables });
+  assert.equal(pCatsOct.totalExpenseMinor, 5_000_000);
+  assert.equal(pCatsOct.items[0].name, "Data");
+  assert.equal(pCatsOct.items[0].pct, 100);
+
+  const bCatsNov = buildTopCategories({ scope: `business:${biz.id}`, period: thisMonth, transactions, categories, businesses: [biz], tables });
+  assert.equal(bCatsNov.totalExpenseMinor, 4_000_000);
+  assert.equal(bCatsNov.items[0].name, "Rent");
+  assert.equal(bCatsNov.items[0].pct, 100);
+
+  const cCatsNov = buildTopCategories({ scope: "combined", period: thisMonth, transactions, categories, businesses: [biz], tables });
+  assert.equal(cCatsNov.totalExpenseMinor, 12_000_000);
+  assert.equal(cCatsNov.items[0].name, "Food");
+  assert.equal(cCatsNov.items[0].pct, 50);
+
+  const rec = buildCustomerReceivablesSummary({ scope: "personal", userCurrency: "NGN", businesses: [biz], tables, now });
+  assert.equal(rec.totalOutstandingMinor, 7_000_000); // 40k credit + 30k loan
+  assert.equal(rec.overdueMinor, 4_000_000);
+  assert.equal(rec.openCustomerCount, 1);
+  assert.equal(rec.targetTo, `/business?ws=${biz.id}&tab=credit`);
+});
+

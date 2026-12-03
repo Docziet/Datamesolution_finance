@@ -119,8 +119,8 @@ export const api = {
   sync: (since, changes) => request("/sync", { method: "POST", body: { since, changes } }),
   aiStatus: () => request("/ai/status"),
   aiUsage: () => request("/ai/usage"),
-  aiChat: (message, context, workspaceId = "personal") =>
-    request("/ai/chat", { method: "POST", body: { message, context, workspaceId } }),
+  aiChat: (message, context, workspaceId = "personal", history = []) =>
+    request("/ai/chat", { method: "POST", body: { message, context, workspaceId, history } }),
   billingPlans: () => request("/billing/plans", { auth: false }),
   billingStatus: () => request("/billing/status"),
   billingManualList: () => request("/billing/manual"),

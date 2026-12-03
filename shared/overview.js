@@ -2,6 +2,7 @@
 import {
   businessData,
   businessSummary,
+  calculateFinancialPosition,
   generalOverview,
   obligationState,
 } from "./business.js";
@@ -13,7 +14,10 @@ import {
   projectState,
   txMinor,
 } from "./ledger.js";
-import { diffDays, inPeriod } from "./periods.js";
+import { addDays, diffDays, inPeriod, startOfWeek } from "./periods.js";
+
+const live = (arr) => (arr || []).filter((x) => !x.deleted);
+const fmtWeekLabel = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
 function summarizeTransactionsInPeriod(txs, period) {
   const active = effectiveTransactions(txs).filter((t) => inPeriod(t.date, period));
@@ -29,6 +33,270 @@ function summarizeTransactionsInPeriod(txs, period) {
     netMinor: incomeMinor - expenseMinor,
     txCount: active.length,
     savingsRate: incomeMinor > 0 ? (incomeMinor - expenseMinor) / incomeMinor : null,
+  };
+}
+
+/**
+ * Builds an 8-week financial trend (Monday–Sunday weeks ending this week),
+ * strictly scoped to personal, a single business, or combined same-currency workspaces.
+ * Excludes internal transfers, borrowing/lending principals, repayments, and reversed/cancelled entries.
+ */
+export function buildEightWeekTrend({
+  scope = "personal",
+  userCurrency = "NGN",
+  transactions = [],
+  businesses = [],
+  tables = {},
+  now = new Date(),
+}) {
+  const currentWeekStart = startOfWeek(now);
+  const weeks = [];
+  for (let i = 7; i >= 0; i--) {
+    const start = addDays(currentWeekStart, -7 * i);
+    const end = addDays(start, 7);
+    weeks.push({ start, end, label: fmtWeekLabel(start), incomeMinor: 0, expenseMinor: 0 });
+  }
+
+  const bucketFor = (iso) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    for (const w of weeks) {
+      if (d >= w.start && d < w.end) return w;
+    }
+    return null;
+  };
+
+  const targetBizId = scope.startsWith("business:") ? scope.slice("business:".length) : null;
+  const activeBiz = (businesses || []).filter((b) => !b.archived && !b.deleted);
+  const primaryCurr = (userCurrency || activeBiz[0]?.currency || "NGN").toUpperCase();
+
+  if (scope === "personal" || scope === "combined") {
+    for (const t of effectiveTransactions(transactions)) {
+      const w = bucketFor(t.date);
+      if (!w) continue;
+      if (t.type === "income") w.incomeMinor += txMinor(t);
+      else if (t.type === "expense") w.expenseMinor += txMinor(t);
+    }
+  }
+
+  if (targetBizId || scope === "combined") {
+    const targetBusinesses = targetBizId
+      ? activeBiz.filter((b) => b.id === targetBizId)
+      : activeBiz.filter((b) => (b.currency || primaryCurr).toUpperCase() === primaryCurr);
+
+    for (const biz of targetBusinesses) {
+      const data = businessData(tables, biz);
+      for (const s of data.sales) {
+        if (s.cancelled) continue;
+        const w = bucketFor(s.date);
+        if (w) w.incomeMinor += s.totalMinor || 0;
+      }
+      for (const e of data.expenses) {
+        const w = bucketFor(e.date);
+        if (w) w.expenseMinor += e.amountMinor || 0;
+      }
+    }
+  }
+
+  return weeks.map((w) => {
+    const netMinor = w.incomeMinor - w.expenseMinor;
+    return {
+      label: w.label,
+      start: w.start.toISOString(),
+      end: w.end.toISOString(),
+      incomeMinor: w.incomeMinor,
+      expenseMinor: w.expenseMinor,
+      netMinor,
+      income: w.incomeMinor / 100,
+      expense: w.expenseMinor / 100,
+      net: netMinor / 100,
+    };
+  });
+}
+
+/**
+ * Computes top expense categories for the active workspace scope & reporting period,
+ * returning exact minor totals, rounded percentages, and visual category colors.
+ */
+export function buildTopCategories({
+  scope = "personal",
+  userCurrency = "NGN",
+  period,
+  transactions = [],
+  categories = [],
+  businesses = [],
+  tables = {},
+  limit = 6,
+}) {
+  const targetBizId = scope.startsWith("business:") ? scope.slice("business:".length) : null;
+  const activeBiz = (businesses || []).filter((b) => !b.archived && !b.deleted);
+  const primaryCurr = (userCurrency || activeBiz[0]?.currency || "NGN").toUpperCase();
+  const byKey = new Map();
+
+  const addEntry = ({ key, id, name, color, amountMinor }) => {
+    if (!amountMinor || amountMinor <= 0) return;
+    const prev = byKey.get(key) || {
+      id: id || key,
+      name: name || "Uncategorised",
+      color: color || "#94A3B8",
+      amountMinor: 0,
+      count: 0,
+    };
+    prev.amountMinor += amountMinor;
+    prev.count += 1;
+    byKey.set(key, prev);
+  };
+
+  if (scope === "personal" || scope === "combined") {
+    const catById = new Map((categories || []).map((c) => [c.id, c]));
+    for (const t of effectiveTransactions(transactions)) {
+      if (t.type !== "expense") continue;
+      if (period && !inPeriod(t.date, period)) continue;
+      const c = t.categoryId ? catById.get(t.categoryId) : null;
+      const name = c?.name || "Uncategorised";
+      const key = scope === "combined" ? name.trim().toLowerCase() : `p:${c?.id || "none"}`;
+      addEntry({
+        key,
+        id: c?.id || "none",
+        name,
+        color: c?.color || "#94A3B8",
+        amountMinor: txMinor(t),
+      });
+    }
+  }
+
+  if (targetBizId || scope === "combined") {
+    const targetBusinesses = targetBizId
+      ? activeBiz.filter((b) => b.id === targetBizId)
+      : activeBiz.filter((b) => (b.currency || primaryCurr).toUpperCase() === primaryCurr);
+    const bizCats = live(tables.categories);
+    const personalCatMap = new Map((categories || []).map((c) => [c.id, c]));
+
+    for (const biz of targetBusinesses) {
+      const data = businessData(tables, biz);
+      const localCatMap = new Map([
+        ...personalCatMap.entries(),
+        ...bizCats.filter((c) => !c.businessId || c.businessId === biz.id).map((c) => [c.id, c]),
+        ...data.categories.map((c) => [c.id, c]),
+      ]);
+      for (const e of data.expenses) {
+        if (period && !inPeriod(e.date, period)) continue;
+        const c = e.categoryId ? localCatMap.get(e.categoryId) : null;
+        const name = c?.name || "Uncategorised";
+        const key = scope === "combined" ? name.trim().toLowerCase() : `b:${c?.id || "none"}`;
+        addEntry({
+          key,
+          id: c?.id || "none",
+          name,
+          color: c?.color || "#94A3B8",
+          amountMinor: e.amountMinor || 0,
+        });
+      }
+    }
+  }
+
+  const allSorted = Array.from(byKey.values()).sort(
+    (a, b) => b.amountMinor - a.amountMinor || a.name.localeCompare(b.name)
+  );
+  const totalExpenseMinor = allSorted.reduce((sum, item) => sum + item.amountMinor, 0);
+  const items = allSorted.slice(0, limit).map((item) => ({
+    ...item,
+    amount: item.amountMinor / 100,
+    pctExact: totalExpenseMinor > 0 ? (item.amountMinor / totalExpenseMinor) * 100 : 0,
+    pct: totalExpenseMinor > 0 ? Math.round((item.amountMinor / totalExpenseMinor) * 100) : 0,
+  }));
+
+  return {
+    items,
+    totalExpenseMinor,
+    categoryCount: allSorted.length,
+  };
+}
+
+/**
+ * Computes standalone Customer Receivables totals (plus overdue balances & target receivables route)
+ * from real business obligation/payment records.
+ */
+export function buildCustomerReceivablesSummary({
+  scope = "personal",
+  userCurrency = "NGN",
+  businesses = [],
+  tables = {},
+  now = new Date(),
+}) {
+  const activeBiz = (businesses || []).filter((b) => !b.archived && !b.deleted);
+  const targetBizId = scope.startsWith("business:") ? scope.slice("business:".length) : null;
+  const scopedBiz = targetBizId ? activeBiz.filter((b) => b.id === targetBizId) : activeBiz;
+  const displayCurrency = targetBizId
+    ? (scopedBiz[0]?.currency || userCurrency || "NGN").toUpperCase()
+    : (userCurrency || scopedBiz[0]?.currency || "NGN").toUpperCase();
+
+  let totalOutstandingMinor = 0;
+  let creditMinor = 0;
+  let loansMinor = 0;
+  let overdueMinor = 0;
+  let overdueCount = 0;
+  const openCustomerIds = new Set();
+  const otherCurrencies = new Map();
+  let bestBiz = scopedBiz[0] || null;
+  let bestScore = -1;
+
+  for (const biz of scopedBiz) {
+    const data = businessData(tables, biz);
+    const bizCurr = (biz.currency || displayCurrency).toUpperCase();
+    let bizOutstanding = 0;
+    let bizCredit = 0;
+    let bizLoans = 0;
+    let bizOverdue = 0;
+    let bizOverdueCount = 0;
+
+    for (const ob of data.obligations) {
+      const st = obligationState(ob, data.payments, now);
+      if (st.status === "cancelled" || st.outstandingMinor <= 0) continue;
+      bizOutstanding += st.outstandingMinor;
+      if (ob.kind === "cash_loan") bizLoans += st.outstandingMinor;
+      else bizCredit += st.outstandingMinor;
+      if (st.status === "overdue") {
+        bizOverdue += st.outstandingMinor;
+        bizOverdueCount += 1;
+      }
+      if (bizCurr === displayCurrency && ob.customerId) {
+        openCustomerIds.add(`${biz.id}:${ob.customerId}`);
+      }
+    }
+
+    const score = bizOverdue * 10 + bizOutstanding;
+    if (score > bestScore) {
+      bestScore = score;
+      bestBiz = biz;
+    }
+
+    if (bizCurr === displayCurrency) {
+      totalOutstandingMinor += bizOutstanding;
+      creditMinor += bizCredit;
+      loansMinor += bizLoans;
+      overdueMinor += bizOverdue;
+      overdueCount += bizOverdueCount;
+    } else if (bizOutstanding > 0) {
+      const prev = otherCurrencies.get(bizCurr) || { currency: bizCurr, totalOutstandingMinor: 0, overdueMinor: 0 };
+      prev.totalOutstandingMinor += bizOutstanding;
+      prev.overdueMinor += bizOverdue;
+      otherCurrencies.set(bizCurr, prev);
+    }
+  }
+
+  return {
+    businessCount: scopedBiz.length,
+    currency: displayCurrency,
+    totalOutstandingMinor,
+    creditMinor,
+    loansMinor,
+    overdueMinor,
+    overdueCount,
+    openCustomerCount: openCustomerIds.size,
+    otherCurrencies: Array.from(otherCurrencies.values()),
+    targetTo: bestBiz ? `/business?ws=${bestBiz.id}&tab=credit` : "/business",
+    targetBusinessName: bestBiz?.name || null,
   };
 }
 
@@ -252,6 +520,7 @@ export function buildDashboardAlerts({
  */
 export function buildDashboardOverview({
   scope = "personal", // "personal" | "combined" | "business:<id>"
+  userCurrency = "NGN",
   period,
   transactions = [],
   categories = [],
@@ -271,7 +540,23 @@ export function buildDashboardOverview({
     personalRepayments,
     externalProjects,
     projectEntries,
+    transfers: tables.transfers || [],
+    period,
     now,
+  });
+  const financialPosition = calculateFinancialPosition({
+    userCurrency,
+    personalTx: transactions,
+    businesses,
+    tables: {
+      ...tables,
+      personal_obligations: personalObligations,
+      personal_repayments: personalRepayments,
+      external_projects: externalProjects,
+      project_entries: projectEntries,
+    },
+    now,
+    period,
   });
 
   const currentMonthBudget = budgetPeriodReport({
@@ -298,12 +583,40 @@ export function buildDashboardOverview({
     now,
   });
 
+  const eightWeekTrend = buildEightWeekTrend({
+    scope,
+    userCurrency,
+    transactions,
+    businesses,
+    tables,
+    now,
+  });
+
+  const topCategoriesSummary = buildTopCategories({
+    scope,
+    userCurrency,
+    period,
+    transactions,
+    categories,
+    businesses,
+    tables,
+  });
+
+  const customerReceivablesSummary = buildCustomerReceivablesSummary({
+    scope,
+    userCurrency,
+    businesses,
+    tables,
+    now,
+  });
+
   if (scope.startsWith("business:")) {
     const bizId = scope.slice("business:".length);
     const biz = businesses.find((b) => b.id === bizId) || null;
     if (!biz) {
       return buildDashboardOverview({
         scope: "personal",
+        userCurrency,
         period,
         transactions,
         categories,
@@ -340,8 +653,13 @@ export function buildDashboardOverview({
       businessSummary: bizSum,
       personalPeriod,
       personalLedger,
+      financialPosition,
       budgetSummary: null,
       alerts,
+      eightWeekTrend,
+      topCategoriesSummary,
+      topCategories: topCategoriesSummary.items,
+      customerReceivablesSummary,
     };
   }
 
@@ -349,18 +667,31 @@ export function buildDashboardOverview({
     const combinedOverview = generalOverview({
       personalTx: transactions,
       businesses,
-      tables,
+      tables: {
+        ...tables,
+        personal_obligations: personalObligations,
+        personal_repayments: personalRepayments,
+        external_projects: externalProjects,
+        project_entries: projectEntries,
+      },
       period,
       now,
+      userCurrency,
     });
     const bizTotalRevenue = combinedOverview.businesses.reduce((s, b) => s + b.summary.revenue, 0);
     const bizTotalExpenses = combinedOverview.businesses.reduce((s, b) => s + b.summary.expenses, 0);
     const bizTotalCashIn = combinedOverview.businesses.reduce((s, b) => s + b.summary.cashIn, 0);
+    const bizOverdueReceivablesMinor = combinedOverview.businesses.reduce(
+      (s, b) => s + b.summary.overdue.minor,
+      0
+    );
     const totalIncomeMinor = personalPeriod.incomeMinor + bizTotalRevenue;
     const totalExpenseMinor = personalPeriod.expenseMinor + bizTotalExpenses;
     const netCashFlowMinor = personalPeriod.netMinor + (bizTotalCashIn - bizTotalExpenses);
     const personalReceivablesMinor =
       personalLedger.lentOutstandingMinor + personalLedger.reimbursementReceivableMinor;
+    const personalOverdueReceivablesMinor =
+      personalLedger.lentOverdueMinor + (personalLedger.reimbursementOverdueMinor || 0);
 
     return {
       scope: "combined",
@@ -374,21 +705,35 @@ export function buildDashboardOverview({
         netCashFlowMinor,
         availableBalanceMinor: combinedOverview.combined.cash,
         receivablesMinor: personalReceivablesMinor + combinedOverview.combined.outstandingCredit,
-        overdueReceivablesMinor: combinedOverview.combined.overdue,
+        overdueReceivablesMinor: personalOverdueReceivablesMinor + bizOverdueReceivablesMinor,
+        overdueLiabilitiesMinor: personalLedger.borrowedOverdueMinor,
         liabilitiesMinor: personalLedger.borrowedOutstandingMinor,
         reimbursementsMinor: personalLedger.reimbursementReceivableMinor,
+        totalAssetsMinor: financialPosition.assets.totalAssetsMinor,
+        totalLiabilitiesMinor: financialPosition.liabilities.totalLiabilitiesMinor,
+        netWorthMinor: financialPosition.netWorthMinor,
       },
       personalPeriod,
       personalLedger,
       combinedOverview,
+      financialPosition,
       budgetSummary: currentMonthBudget,
       alerts,
+      eightWeekTrend,
+      topCategoriesSummary,
+      topCategories: topCategoriesSummary.items,
+      customerReceivablesSummary,
     };
   }
 
   // Default: "personal" scope strictly isolated from business workspaces
   const personalReceivablesMinor =
     personalLedger.lentOutstandingMinor + personalLedger.reimbursementReceivableMinor;
+  const personalOverdueReceivablesMinor =
+    personalLedger.lentOverdueMinor + (personalLedger.reimbursementOverdueMinor || 0);
+  const personalAssetsMinor =
+    personalLedger.userPersonalCashMinor + personalReceivablesMinor;
+  const personalLiabilitiesMinor = personalLedger.borrowedOutstandingMinor;
   return {
     scope: "personal",
     scopeType: "personal",
@@ -401,13 +746,22 @@ export function buildDashboardOverview({
       netCashFlowMinor: personalPeriod.netMinor,
       availableBalanceMinor: personalLedger.userPersonalCashMinor,
       receivablesMinor: personalReceivablesMinor,
-      overdueReceivablesMinor: 0,
-      liabilitiesMinor: personalLedger.borrowedOutstandingMinor,
+      overdueReceivablesMinor: personalOverdueReceivablesMinor,
+      overdueLiabilitiesMinor: personalLedger.borrowedOverdueMinor,
+      liabilitiesMinor: personalLiabilitiesMinor,
       reimbursementsMinor: personalLedger.reimbursementReceivableMinor,
+      totalAssetsMinor: personalAssetsMinor,
+      totalLiabilitiesMinor: personalLiabilitiesMinor,
+      netWorthMinor: personalAssetsMinor - personalLiabilitiesMinor,
     },
     personalPeriod,
     personalLedger,
+    financialPosition,
     budgetSummary: currentMonthBudget,
     alerts,
+    eightWeekTrend,
+    topCategoriesSummary,
+    topCategories: topCategoriesSummary.items,
+    customerReceivablesSummary,
   };
 }

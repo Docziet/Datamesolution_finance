@@ -9,6 +9,7 @@ import { useOnline } from "../lib/useOnline.js";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
+import BusinessProfileTemplates from "../components/BusinessProfileTemplates.jsx";
 
 const ngn = (v) =>
   new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 }).format(v);
@@ -23,10 +24,11 @@ export default function Settings() {
   const { user, updateProfile } = useAuth();
   const { installed, triggerInstall } = useInstall();
   const { theme, toggleTheme } = useTheme();
-  const { businesses } = useData();
+  const { businesses, updateBusiness } = useData();
   const online = useOnline();
   const toast = useToast();
 
+  const [selectedBizId, setSelectedBizId] = useState("");
   const [name, setName] = useState(user?.name || "");
   const [currency, setCurrency] = useState(user?.currency || "NGN");
   const [accountType, setAccountType] = useState(user?.accountType || "personal");
@@ -198,9 +200,9 @@ export default function Settings() {
 
       <div className="two-col two-col--even">
         <section className="panel">
-          <h2>Profile &amp; Preferences</h2>
+          <h2>Personal Account Profile</h2>
           <form className="tx-form" onSubmit={handleSaveProfile}>
-            <label>Full name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
+            <label>Personal name<input value={name} onChange={(e) => setName(e.target.value)} required /></label>
             <div className="tx-form__row">
               <label>Default currency
                 <Select value={currency} onChange={(e) => setCurrency(e.target.value)} aria-label="Default currency">
@@ -287,6 +289,44 @@ export default function Settings() {
           )}
         </section>
       </div>
+
+      <section style={{ marginTop: 28 }}>
+        <div className="panel__head" style={{ flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
+          <div>
+            <p className="eyebrow">Workspaces &amp; customer reminders</p>
+            <h2 style={{ margin: 0 }}>Business Profile &amp; WhatsApp Templates</h2>
+          </div>
+          {businesses.length > 0 && (
+            <div style={{ minWidth: 220 }}>
+              <Select
+                value={businesses.some((b) => b.id === selectedBizId) ? selectedBizId : businesses[0].id}
+                onChange={(e) => setSelectedBizId(e.target.value)}
+                aria-label="Select business workspace to customise"
+              >
+                {businesses.map((b) => (
+                  <option key={b.id} value={b.id}>{b.name} ({b.currency})</option>
+                ))}
+              </Select>
+            </div>
+          )}
+        </div>
+
+        {businesses.length === 0 ? (
+          <div className="panel" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+            <p className="muted" style={{ margin: 0 }}>
+              Create a business workspace to customise your business name, payment details, and WhatsApp reminder templates.
+            </p>
+            <Link to="/business" className="btn btn--primary btn--small">
+              Open Business Hub
+            </Link>
+          </div>
+        ) : (
+          <BusinessProfileTemplates
+            business={businesses.find((b) => b.id === selectedBizId) || businesses[0]}
+            onSave={updateBusiness}
+          />
+        )}
+      </section>
 
       <section className="panel" style={{ marginTop: 24 }}>
         <div className="panel__head" style={{ flexWrap: "wrap", gap: 12 }}>

@@ -19,10 +19,12 @@ export const STORES = [
   "project_entries",
   "notifications",
   "reminder_log",
+  "ai_conversations",
+  "ai_messages",
 ];
 
 const DB_NAME = "ledger";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 let dbPromise;
 
 export function openDB() {

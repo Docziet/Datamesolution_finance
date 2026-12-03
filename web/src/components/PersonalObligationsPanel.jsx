@@ -5,6 +5,7 @@ import { fmtMinor, parseMoney } from "../../../shared/money.js";
 import { effectivePersonalRepayments, personalObligationState } from "../../../shared/ledger.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import Select from "./Select.jsx";
+import StatCard from "./StatCard.jsx";
 import EmptyState from "./EmptyState.jsx";
 import Icon from "./Icon.jsx";
 import { useToast } from "./Toast.jsx";
@@ -194,38 +195,36 @@ export default function PersonalObligationsPanel() {
   return (
     <div className="ledger-section">
       <div className="stat-grid">
-        <div className="stat-card stat-card--expense">
-          <div className="stat-card__top">
-            <span className="stat-card__label">Borrowed (You Owe)</span>
-            <span className="stat-card__icon"><Icon name="arrowDown" size={16} /></span>
-          </div>
-          <div className="stat-card__value">{mf(personalLedger.borrowedOutstandingMinor)}</div>
-          <div className="stat-card__hint">
-            Overdue: {mf(personalLedger.borrowedOverdueMinor)}
-          </div>
-        </div>
-        <div className="stat-card stat-card--income">
-          <div className="stat-card__top">
-            <span className="stat-card__label">Lent (Owed to You)</span>
-            <span className="stat-card__icon"><Icon name="arrowUp" size={16} /></span>
-          </div>
-          <div className="stat-card__value">{mf(personalLedger.lentOutstandingMinor)}</div>
-          <div className="stat-card__hint">
-            Overdue: {mf(personalLedger.lentOverdueMinor)}
-          </div>
-        </div>
-        <div className="stat-card stat-card--net">
-          <div className="stat-card__top">
-            <span className="stat-card__label">Net Personal Debt Position</span>
-            <span className="stat-card__icon"><Icon name="credit" size={16} /></span>
-          </div>
-          <div className="stat-card__value">
-            {mf(personalLedger.lentOutstandingMinor - personalLedger.borrowedOutstandingMinor)}
-          </div>
-          <div className="stat-card__hint">
-            Repayments recorded: {effRepayments.length}
-          </div>
-        </div>
+        <StatCard
+          label="Borrowed (You Owe)"
+          value={mf(personalLedger.borrowedOutstandingMinor)}
+          tone="expense"
+          icon="arrowDown"
+          onClick={() => setFilter("borrowed")}
+          active={filter === "borrowed"}
+          ariaLabel={`Borrowed ${mf(personalLedger.borrowedOutstandingMinor)} — Filter borrowed funds`}
+          hint={`Overdue: ${mf(personalLedger.borrowedOverdueMinor)}`}
+        />
+        <StatCard
+          label="Lent (Owed to You)"
+          value={mf(personalLedger.lentOutstandingMinor)}
+          tone="income"
+          icon="arrowUp"
+          onClick={() => setFilter("lent")}
+          active={filter === "lent"}
+          ariaLabel={`Lent ${mf(personalLedger.lentOutstandingMinor)} — Filter loans owed to you`}
+          hint={`Overdue: ${mf(personalLedger.lentOverdueMinor)}`}
+        />
+        <StatCard
+          label="Net Personal Debt Position"
+          value={mf(personalLedger.lentOutstandingMinor - personalLedger.borrowedOutstandingMinor)}
+          tone="net"
+          icon="credit"
+          onClick={() => setFilter("all")}
+          active={filter === "all"}
+          ariaLabel={`Net Personal Debt Position ${mf(personalLedger.lentOutstandingMinor - personalLedger.borrowedOutstandingMinor)} — Show all obligations`}
+          hint={`Repayments recorded: ${effRepayments.length}`}
+        />
       </div>
 
       <div className="two-col">

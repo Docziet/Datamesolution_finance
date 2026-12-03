@@ -14,7 +14,7 @@ import {
   txMinor,
 } from "./ledger.js";
 import { normalize, validateRecord } from "./schema.js";
-import { generalOverview } from "./business.js";
+import { calculateFinancialPosition, generalOverview } from "./business.js";
 import { resolvePeriod } from "./periods.js";
 
 test("minor-unit personal money helpers avoid float drift and stay sync-compatible", () => {
@@ -328,4 +328,105 @@ test("generalOverview excludes reversed personal transactions and keeps third-pa
   // Own balance = ₦50,000 income - ₦10,000 lent = ₦40,000 (does NOT include ₦25,000 third-party escrow)
   assert.equal(ov.personal.balance, 4_000_000);
   assert.equal(ov.personal.totalCashOnHand, 6_500_000);
+});
+
+test("calculateFinancialPosition audit: borrowing, lending, savings earmarks, principal vs charges, third-party escrow & net worth reconciliation", () => {
+  const now = new Date("2026-11-25T12:00:00.000Z");
+  const personalTx = [
+    { id: "tx-inc", type: "income", amount: 100_000, amountMinor: 10_000_000, date: "2026-11-01T10:00:00.000Z", deleted: 0 },
+    { id: "tx-sav", type: "savings", amount: 25_000, amountMinor: 2_500_000, date: "2026-11-02T10:00:00.000Z", deleted: 0 },
+  ];
+
+  // Baseline: ₦100k cash (of which ₦25k earmarked savings -> MUST NOT double count as ₦125k!)
+  const basePos = calculateFinancialPosition({ userCurrency: "NGN", personalTx, now });
+  assert.equal(basePos.assets.personalOwnCashMinor, 10_000_000);
+  assert.equal(basePos.assets.earmarkedSavingsMinor, 2_500_000);
+  assert.equal(basePos.assets.totalAssetsMinor, 10_000_000);
+  assert.equal(basePos.netWorthMinor, 10_000_000);
+  assert.equal(basePos.reconciliationCheckMinor, 0);
+
+  // Borrow ₦50,000 with 10% flat interest (₦55,000 contractual payoff) -> cash +₦50k, principal liability ₦50k + ₦5k interest
+  const bor = buildPersonalObligation({
+    id: "bor-1",
+    kind: "borrowed",
+    counterparty: "Partner Bank",
+    principalMinor: 5_000_000,
+    interestRate: 10,
+    issuedDate: "2026-11-05T10:00:00.000Z",
+    dueDate: "2026-12-05T10:00:00.000Z",
+  }).records[0].record;
+
+  const afterBorrow = calculateFinancialPosition({
+    userCurrency: "NGN",
+    personalTx,
+    tables: { personal_obligations: [bor], personal_repayments: [] },
+    now,
+  });
+  assert.equal(afterBorrow.assets.personalOwnCashMinor, 15_000_000);
+  assert.equal(afterBorrow.liabilities.personalBorrowingPrincipalMinor, 5_000_000);
+  assert.equal(afterBorrow.liabilities.personalBorrowingChargesMinor, 500_000);
+  assert.equal(afterBorrow.liabilities.totalLiabilitiesMinor, 5_500_000);
+
+  // Repay ₦20,000 loan principal -> cash drops ₦20k (₦130k), principal liability drops ₦20k (₦30k)
+  const repBor = buildPersonalRepayment(
+    { obligationId: "bor-1", amountMinor: 2_000_000, date: "2026-11-10T10:00:00.000Z" },
+    { obligations: [bor], repayments: [], now }
+  ).records[0].record;
+
+  // Lend ₦30,000 and collect ₦12,000 repayment -> cash -18k net, receivable +18k
+  const lent = buildPersonalObligation({
+    id: "lent-1",
+    kind: "lent",
+    counterparty: "Femi",
+    principalMinor: 3_000_000,
+    issuedDate: "2026-11-06T10:00:00.000Z",
+    dueDate: "2026-11-15T10:00:00.000Z", // overdue as of Nov 25
+  }).records[0].record;
+  const repLent = buildPersonalRepayment(
+    { obligationId: "lent-1", amountMinor: 1_200_000, date: "2026-11-12T10:00:00.000Z" },
+    { obligations: [lent], repayments: [], now }
+  ).records[0].record;
+
+  // Hold ₦40,000 third-party escrow, disburse ₦15,000 -> ₦25,000 custodial cash & liability, 0 net worth change
+  const tp = buildExternalProject({
+    id: "tp-audit",
+    name: "Client Escrow",
+    sponsor: "Client X",
+    kind: "third_party_fund",
+  }).records[0].record;
+  const e1 = buildProjectEntry(
+    { projectId: "tp-audit", entryKind: "fund_held", description: "In", amountMinor: 4_000_000, date: "2026-11-08T10:00:00.000Z" },
+    { projects: [tp], entries: [], now }
+  ).records[0].record;
+  const e2 = buildProjectEntry(
+    { projectId: "tp-audit", entryKind: "fund_disbursed", description: "Out", amountMinor: 1_500_000, date: "2026-11-09T10:00:00.000Z" },
+    { projects: [tp], entries: [e1], now }
+  ).records[0].record;
+
+  const finalPos = calculateFinancialPosition({
+    userCurrency: "NGN",
+    personalTx,
+    tables: {
+      personal_obligations: [bor, lent],
+      personal_repayments: [repBor, repLent],
+      external_projects: [tp],
+      project_entries: [e1, e2],
+    },
+    now,
+  });
+
+  // Own cash: 100k + 50k - 20k - 30k + 12k = ₦112,000
+  assert.equal(finalPos.assets.personalOwnCashMinor, 11_200_000);
+  // Lending receivable: 30k - 12k = ₦18,000 (overdue)
+  assert.equal(finalPos.assets.personalLendingReceivableMinor, 1_800_000);
+  assert.equal(finalPos.assets.personalLendingOverdueMinor, 1_800_000);
+  // Total own assets = 112k + 18k = ₦130,000
+  assert.equal(finalPos.assets.totalAssetsMinor, 13_000_000);
+  // Third-party cash held = ₦25,000 -> physical cash = ₦137,000
+  assert.equal(finalPos.assets.thirdPartyCashHeldMinor, 2_500_000);
+  assert.equal(finalPos.assets.totalPhysicalCashMinor, 13_700_000);
+  // Liabilities = ₦35,000 (30k principal + 5k interest); Net worth = 130k - 35k = ₦95,000
+  assert.equal(finalPos.liabilities.totalLiabilitiesMinor, 3_500_000);
+  assert.equal(finalPos.netWorthMinor, 9_500_000);
+  assert.equal(finalPos.reconciliationCheckMinor, 0);
 });
