@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { useData } from "../lib/store.jsx";
+import { isSystemCategory } from "../../../shared/classification.js";
 import EmptyState from "../components/EmptyState.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
-import Select from "../components/Select.jsx";
+import InlineSelectorBar from "../components/InlineSelectorBar.jsx";
 
 const SWATCHES = ["#393185", "#2563EB", "#15803D", "#DC2626", "#D97706", "#7C3AED", "#0F766E", "#475569"];
 
@@ -29,6 +30,7 @@ export default function Categories() {
   const [color, setColor] = useState("#393185");
   const [editing, setEditing] = useState(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [search, setSearch] = useState("");
   const [error, setError] = useState("");
 
   const usageMap = useMemo(() => {
@@ -43,14 +45,19 @@ export default function Categories() {
   }, [transactions, bizExpenses, sales]);
 
   const scopedCategories = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return allCategories.filter((c) => {
+      if (isSystemCategory(c)) return false;
       const matchScope = scope === "personal" ? !c.businessId : c.businessId === scope;
       const matchArch = showArchived ? true : !c.archived;
-      return matchScope && matchArch;
+      const matchQ = !q || c.name.toLowerCase().includes(q) || c.type.toLowerCase().includes(q);
+      return matchScope && matchArch && matchQ;
     });
-  }, [allCategories, scope, showArchived]);
+  }, [allCategories, scope, showArchived, search]);
 
   if (!ready) return <PageSkeleton />;
+
+  const activeBizName = scope === "personal" ? "Personal" : businesses.find((b) => b.id === scope)?.name || "Business";
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -58,23 +65,28 @@ export default function Categories() {
     if (!clean) return setError("Category name is required.");
     setError("");
 
-    if (editing) {
-      await updateCategory(editing.id, { name: clean, type, color });
-      toast.success(`Updated category “${clean}”`);
-      setEditing(null);
-    } else {
-      await addCategory({
-        name: clean,
-        type,
-        color,
-        businessId: scope === "personal" ? null : scope,
-      });
-      toast.success(`Added category “${clean}”`);
+    try {
+      if (editing) {
+        await updateCategory(editing.id, { name: clean, type, color });
+        toast.success(`Updated category “${clean}”`);
+        setEditing(null);
+      } else {
+        await addCategory({
+          name: clean,
+          type,
+          color,
+          businessId: scope === "personal" ? null : scope,
+        });
+        toast.success(`Added category “${clean}”`);
+      }
+      setName("");
+    } catch (err) {
+      setError(err?.message || "Could not save category.");
     }
-    setName("");
   }
 
   function startEdit(c) {
+    setError("");
     setEditing(c);
     setName(c.name);
     setType(c.type);
@@ -82,12 +94,16 @@ export default function Categories() {
   }
 
   async function toggleArchive(c) {
-    if (c.archived) {
-      await restoreCategory(c.id);
-      toast.success(`Restored “${c.name}”`);
-    } else {
-      await archiveCategory(c.id);
-      toast.info(`Archived “${c.name}” — historical transactions stay intact`);
+    try {
+      if (c.archived) {
+        await restoreCategory(c.id);
+        toast.success(`Restored “${c.name}”`);
+      } else {
+        await archiveCategory(c.id);
+        toast.info(`Archived “${c.name}” — historical transactions stay intact`);
+      }
+    } catch (err) {
+      toast.error(err?.message || "Could not update category.");
     }
   }
 
@@ -97,14 +113,29 @@ export default function Categories() {
         <div>
           <p className="eyebrow">Organise your ledger</p>
           <h1>Categories</h1>
+          <InlineSelectorBar
+            items={[
+              {
+                id: "scope",
+                icon: "tag",
+                value: scope,
+                label: scope === "personal" ? "Personal categories" : `${activeBizName}`,
+                ariaLabel: "Category workspace",
+                options: [
+                  { value: "personal", label: "Personal categories" },
+                  ...businesses.map((b) => ({ value: b.id, label: `${b.name} categories` })),
+                ],
+                onChange: (next) => {
+                  setScope(next);
+                  setEditing(null);
+                  setName("");
+                  setError("");
+                },
+              },
+            ]}
+          />
         </div>
         <div className="coach-toolbar">
-          <Select value={scope} onChange={(e) => { setScope(e.target.value); setEditing(null); setName(""); }} aria-label="Category workspace">
-            <option value="personal">Personal categories</option>
-            {businesses.map((b) => (
-              <option key={b.id} value={b.id}>{b.name} categories</option>
-            ))}
-          </Select>
           <label className="checkbox-inline">
             <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
             <span>Show archived</span>
@@ -112,13 +143,32 @@ export default function Categories() {
         </div>
       </div>
 
+      <div className="cat-info-banner" role="note">
+        <Icon name="info" size={16} />
+        <span>
+          Loan and financing types (such as Loan Received, Loan Given, Owner Capital, and Repayments) are handled directly inside the transaction form under <strong>Accounting Classification</strong> — keeping your categories clean and focused on how you earn and spend.
+        </span>
+      </div>
+
       <div className="two-col">
         <section className="panel">
-          <h2>{editing ? "Edit category" : "New category"}</h2>
+          <div className="panel__head" style={{ marginBottom: 12 }}>
+            <h2 style={{ margin: 0 }}>{editing ? "Edit category" : "New category"}</h2>
+            <span className="cat-scope-meta">{activeBizName}</span>
+          </div>
           <form className="tx-form" onSubmit={handleSubmit}>
             <label>
               Name
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Logistics, Groceries, Inventory" required />
+              <input
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (error) setError("");
+                }}
+                placeholder="e.g. Logistics, Groceries, Inventory"
+                maxLength={60}
+                required
+              />
             </label>
             <div className="tx-form__type">
               {["expense", "income"].map((t) => (
@@ -128,7 +178,7 @@ export default function Categories() {
                   className={`chip ${type === t ? "chip--active" : ""}`}
                   onClick={() => setType(t)}
                 >
-                  {t}
+                  {t === "expense" ? "Expense" : "Income"}
                 </button>
               ))}
             </div>
@@ -145,31 +195,62 @@ export default function Categories() {
                     aria-label={`Select colour ${sw}`}
                   />
                 ))}
-                <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="Custom colour" className="swatch-picker" />
+                <input
+                  type="color"
+                  value={color}
+                  onChange={(e) => setColor(e.target.value)}
+                  aria-label="Custom colour"
+                  className="swatch-picker"
+                />
               </div>
             </div>
-            {error && <p className="form-error">{error}</p>}
+            {error && <p className="form-error" role="alert">{error}</p>}
             <div className="tx-form__actions">
               <button className="btn btn--primary" type="submit">
                 {editing ? "Save changes" : "Add category"}
               </button>
               {editing && (
-                <button type="button" className="btn btn--ghost" onClick={() => { setEditing(null); setName(""); }}>
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  onClick={() => {
+                    setEditing(null);
+                    setName("");
+                    setError("");
+                  }}
+                >
                   Cancel
                 </button>
               )}
             </div>
           </form>
-          <p className="muted">
-            Safeguard: categories are archived instead of deleted so historical reports and past transactions never lose their labels.
+          <p className="muted" style={{ marginTop: 12 }}>
+            Archiving hides a category from new entries while keeping historical transactions and reports intact.
           </p>
         </section>
 
         <section className="panel">
-          <h2>{scope === "personal" ? "Personal" : businesses.find((b) => b.id === scope)?.name || "Business"} categories ({scopedCategories.length})</h2>
+          <div className="panel__head" style={{ flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+            <h2 style={{ margin: 0 }}>
+              {activeBizName} categories ({scopedCategories.length})
+            </h2>
+            <div className="cat-search-box">
+              <Icon name="search" size={14} />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter categories…"
+                aria-label="Filter categories"
+              />
+            </div>
+          </div>
+
           {scopedCategories.length === 0 ? (
-            <EmptyState icon="tag" title="No categories in this view">
-              Create your first custom category for income or expenses on the left.
+            <EmptyState icon="tag" title={search.trim() ? "No matching categories" : "No custom categories yet"}>
+              {search.trim()
+                ? "Try a different keyword or clear the search filter."
+                : `Create your first ${activeBizName.toLowerCase()} category for income or expenses on the left.`}
             </EmptyState>
           ) : (
             <ul className="cat-list">
@@ -191,7 +272,11 @@ export default function Categories() {
                       <button type="button" className="btn btn--ghost btn--small" onClick={() => startEdit(c)}>
                         Edit
                       </button>
-                      <button type="button" className="btn btn--ghost btn--small" onClick={() => toggleArchive(c)}>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        onClick={() => toggleArchive(c)}
+                      >
                         <Icon name={c.archived ? "check" : "x"} size={13} />
                         {c.archived ? "Restore" : "Archive"}
                       </button>

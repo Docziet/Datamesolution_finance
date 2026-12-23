@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useInstall } from "../context/InstallContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
+import { usePopup } from "../context/PopupContext.jsx";
 import { useData } from "../lib/store.jsx";
 import { useOnline } from "../lib/useOnline.js";
+import { NOTIFICATION_CATEGORIES } from "../../../shared/notifications.js";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
@@ -21,9 +23,11 @@ const DEFAULT_BANK = {
 };
 
 export default function Settings() {
+  const location = useLocation();
   const { user, updateProfile } = useAuth();
   const { installed, triggerInstall } = useInstall();
   const { theme, toggleTheme } = useTheme();
+  const popup = usePopup();
   const { businesses, updateBusiness } = useData();
   const online = useOnline();
   const toast = useToast();
@@ -86,6 +90,20 @@ export default function Settings() {
     }).catch(() => {});
     api.auditLogs().then((r) => setLogs(r.logs || [])).catch(() => {});
   }, [online, toast]);
+
+  useEffect(() => {
+    const hash = location.hash?.replace("#", "");
+    if (!hash) return;
+    const timer = setTimeout(() => {
+      const el = document.getElementById(hash);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.classList.add("section-target-highlight");
+        setTimeout(() => el.classList.remove("section-target-highlight"), 1800);
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [location.hash]);
 
   async function handleSaveProfile(e) {
     e.preventDefault();
@@ -247,7 +265,7 @@ export default function Settings() {
         <section className="panel">
           <div className="panel__head">
             <h2>WhatsApp Business Cloud API</h2>
-            <span className={`pill ${waState.link?.verified ? "pill--ok" : "pill--warn"}`}>
+            <span className={`status-text ${waState.link?.verified ? "status-text--pos" : "status-text--muted"}`}>
               {waState.link?.verified ? "Verified" : waState.link ? "Pending code" : "Not linked"}
             </span>
           </div>
@@ -328,7 +346,134 @@ export default function Settings() {
         )}
       </section>
 
-      <section className="panel" style={{ marginTop: 24 }}>
+      <section id="notifications" className="panel" style={{ marginTop: 28, scrollMarginTop: 72 }}>
+        <div className="panel__head" style={{ flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
+          <div>
+            <p className="eyebrow">Alerts &amp; reminders</p>
+            <h2 style={{ margin: 0 }}>Notification Preferences</h2>
+          </div>
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
+            onClick={() => popup?.openCentre()}
+          >
+            <Icon name="bell" size={14} /> Open Notification Centre
+            {popup?.unreadCount > 0 ? ` (${popup.unreadCount})` : ""}
+          </button>
+        </div>
+
+        <p className="muted" style={{ marginTop: 0, marginBottom: 16 }}>
+          Alerts follow a 4-level priority hierarchy: <strong>Critical security alerts</strong> always show immediately; <strong>required workflows</strong> wait while you finish typing in a form; <strong>contextual updates</strong> respect quiet hours; and <strong>promotions</strong> hide whenever higher-priority alerts are active.
+        </p>
+
+        {popup && (
+          <>
+            <div className="notif-prefs-grid">
+              <div className="notif-pref-head">
+                <span>Category</span>
+                <span>In-app</span>
+                <span>WhatsApp</span>
+              </div>
+              {NOTIFICATION_CATEGORIES.map((cat) => {
+                const ch = popup.prefs.channels[cat.key] || { inApp: true, whatsapp: false };
+                return (
+                  <div key={cat.key} className="notif-pref-row">
+                    <div className="notif-pref-row__label">
+                      <Icon name={cat.icon} size={16} />
+                      <span>
+                        <strong>{cat.label}</strong>
+                        {cat.locked && <small>Always on — cannot be muted</small>}
+                      </span>
+                    </div>
+                    <label className="notif-toggle" aria-label={`${cat.label} in-app alerts`}>
+                      <input
+                        type="checkbox"
+                        checked={cat.locked ? true : ch.inApp}
+                        disabled={cat.locked}
+                        onChange={(e) => {
+                          popup.updatePrefs((prev) => ({
+                            ...prev,
+                            channels: {
+                              ...prev.channels,
+                              [cat.key]: { ...prev.channels[cat.key], inApp: e.target.checked },
+                            },
+                          }));
+                        }}
+                      />
+                    </label>
+                    <label className="notif-toggle" aria-label={`${cat.label} WhatsApp alerts`}>
+                      <input
+                        type="checkbox"
+                        checked={cat.locked ? true : ch.whatsapp}
+                        disabled={cat.locked}
+                        onChange={(e) => {
+                          popup.updatePrefs((prev) => ({
+                            ...prev,
+                            channels: {
+                              ...prev.channels,
+                              [cat.key]: { ...prev.channels[cat.key], whatsapp: e.target.checked },
+                            },
+                          }));
+                        }}
+                      />
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="notif-quiet-row">
+              <label className="checkbox-inline">
+                <input
+                  type="checkbox"
+                  checked={popup.prefs.quietHours.enabled}
+                  onChange={(e) =>
+                    popup.updatePrefs((prev) => ({
+                      ...prev,
+                      quietHours: { ...prev.quietHours, enabled: e.target.checked },
+                    }))
+                  }
+                />
+                <span>
+                  <strong>Quiet hours</strong> (local time — pauses contextual alerts &amp; promotions, never security alerts)
+                </span>
+              </label>
+              {popup.prefs.quietHours.enabled && (
+                <div className="notif-quiet-inputs">
+                  <label>
+                    From
+                    <input
+                      type="time"
+                      value={popup.prefs.quietHours.start}
+                      onChange={(e) =>
+                        popup.updatePrefs((prev) => ({
+                          ...prev,
+                          quietHours: { ...prev.quietHours, start: e.target.value },
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                    To
+                    <input
+                      type="time"
+                      value={popup.prefs.quietHours.end}
+                      onChange={(e) =>
+                        popup.updatePrefs((prev) => ({
+                          ...prev,
+                          quietHours: { ...prev.quietHours, end: e.target.value },
+                        }))
+                      }
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </section>
+
+      <section id="billing" className="panel" style={{ marginTop: 24, scrollMarginTop: 72 }}>
         <div className="panel__head" style={{ flexWrap: "wrap", gap: 12 }}>
           <div>
             <p className="eyebrow">Paystack Subscription</p>

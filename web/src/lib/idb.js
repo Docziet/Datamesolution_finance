@@ -1,11 +1,14 @@
 // Minimal promise wrapper over IndexedDB. This is the app's primary offline-first cache:
 // the UI reads and writes here; the sync engine mirrors it to PostgreSQL when online.
 export const STORES = [
+  "contacts",
+  "contact_methods",
   "businesses",
   "categories",
   "transactions",
   "savings_goals",
   "budgets",
+  "budget_periods",
   "customers",
   "channels",
   "sales",
@@ -15,16 +18,18 @@ export const STORES = [
   "transfers",
   "personal_obligations",
   "personal_repayments",
+  "obligation_allocations",
   "external_projects",
   "project_entries",
   "notifications",
   "reminder_log",
+  "debt_audit_logs",
   "ai_conversations",
   "ai_messages",
 ];
 
 const DB_NAME = "ledger";
-const DB_VERSION = 4;
+const DB_VERSION = 6;
 let dbPromise;
 
 export function openDB() {

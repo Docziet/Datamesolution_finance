@@ -31,6 +31,15 @@ import {
   effectiveTransactions,
   personalLedgerSummary,
 } from "../../../shared/ledger.js";
+import {
+  validateCategoryMutation,
+} from "../../../shared/classification.js";
+import {
+  buildAllocationBatch,
+  buildContactMerge,
+  buildUnifiedDebtOverview,
+  ensureUnifiedContactRecords,
+} from "../../../shared/contacts.js";
 
 const DataContext = createContext(null);
 
@@ -84,7 +93,7 @@ export function DataProvider({ children }) {
     reload();
     const off = onDataChanged(reload);
     const stop = startSyncEngine();
-    syncNow();
+    Promise.resolve(syncNow()).catch(() => {});
     return () => {
       off();
       stop();
@@ -164,6 +173,8 @@ export function DataProvider({ children }) {
     [reload]
   );
 
+
+
   const personalCategories = useMemo(
     () => tables.categories.filter((c) => !c.businessId),
     [tables.categories]
@@ -242,24 +253,69 @@ export function DataProvider({ children }) {
       },
 
       addCategory: (nameOrObj, typeArg, colorArg = "#393185") => {
-        if (typeof nameOrObj === "object" && nameOrObj !== null) {
-          return save("categories", {
-            color: "#393185",
-            archived: 0,
-            businessId: null,
-            ...nameOrObj,
-          });
+        const payload =
+          typeof nameOrObj === "object" && nameOrObj !== null
+            ? {
+                color: "#393185",
+                archived: 0,
+                businessId: null,
+                ...nameOrObj,
+              }
+            : {
+                name: nameOrObj,
+                type: typeArg,
+                color: colorArg,
+                businessId: null,
+                archived: 0,
+              };
+        const cleanName = String(payload.name || "").trim();
+        if (!cleanName) throw new Error("Category name is required.");
+        const scopeId = payload.businessId || null;
+        const dup = tables.categories.find(
+          (c) =>
+            (c.businessId || null) === scopeId &&
+            String(c.name || "").trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (dup) {
+          throw new Error(`A category named "${dup.name}" already exists in this workspace.`);
         }
         return save("categories", {
-          name: nameOrObj,
-          type: typeArg,
-          color: colorArg,
-          businessId: null,
-          archived: 0,
+          ...payload,
+          name: cleanName,
+          businessId: scopeId,
         });
       },
-      updateCategory: (id, patch) => save("categories", { id, ...patch }),
-      archiveCategory: (id) => save("categories", { id, archived: 1 }),
+      updateCategory: (id, patch) => {
+        const existing = tables.categories.find((c) => c.id === id);
+        if (existing) {
+          const check = validateCategoryMutation(existing, "update", patch);
+          if (!check.ok) throw new Error(check.error);
+          if (patch.name !== undefined) {
+            const cleanName = String(patch.name || "").trim();
+            if (!cleanName) throw new Error("Category name is required.");
+            const scopeId = existing.businessId || null;
+            const dup = tables.categories.find(
+              (c) =>
+                c.id !== id &&
+                (c.businessId || null) === scopeId &&
+                String(c.name || "").trim().toLowerCase() === cleanName.toLowerCase()
+            );
+            if (dup) {
+              throw new Error(`A category named "${dup.name}" already exists in this workspace.`);
+            }
+            patch = { ...patch, name: cleanName };
+          }
+        }
+        return save("categories", { id, ...patch });
+      },
+      archiveCategory: (id) => {
+        const existing = tables.categories.find((c) => c.id === id);
+        if (existing) {
+          const check = validateCategoryMutation(existing, "archive");
+          if (!check.ok) throw new Error(check.error);
+        }
+        return save("categories", { id, archived: 1 });
+      },
       restoreCategory: (id) => save("categories", { id, archived: 0 }),
 
       addGoal(f) {
@@ -301,29 +357,168 @@ export function DataProvider({ children }) {
           cancelled: 0,
         });
       },
-      setBudget(categoryId, monthlyLimit) {
-        const existing = tables.budgets.find((b) => b.categoryId === categoryId);
+      setBudget(categoryId, monthlyLimit, workspaceId = "personal") {
+        const ws = workspaceId || "personal";
+        const existing = tables.budgets.find(
+          (b) => b.categoryId === categoryId && (b.workspaceId || "personal") === ws
+        );
         const monthlyLimitMinor = Math.round((Number(monthlyLimit) || 0) * 100);
         return save("budgets", {
           id: existing?.id,
           categoryId,
+          workspaceId: ws,
           monthlyLimit: monthlyLimitMinor / 100,
           monthlyLimitMinor,
         });
       },
       deleteBudget: (id) => remove("budgets", id),
+      async saveWorkspaceBudgetsBatch({
+        workspaceId = "personal",
+        monthKey,
+        entries = [],
+        status = "completed",
+        note = null,
+      }) {
+        const ws = workspaceId || "personal";
+        const nowMs = Date.now();
+        const records = [];
+        let seq = 0;
 
-      // --- Personal borrowing, lending, external projects & third-party funds ---
+        for (const entry of entries || []) {
+          if (!entry?.categoryId) continue;
+          const limitMinor = Number.isSafeInteger(entry.monthlyLimitMinor)
+            ? entry.monthlyLimitMinor
+            : Math.round((Number(entry.monthlyLimit) || 0) * 100);
+          const existing = tables.budgets.find(
+            (b) => b.categoryId === entry.categoryId && (b.workspaceId || "personal") === ws
+          );
+          if (limitMinor <= 0) {
+            if (existing && entry.removeWhenZero) {
+              records.push({
+                table: "budgets",
+                record: {
+                  ...existing,
+                  deleted: 1,
+                  updatedAt: Math.max(nowMs + seq++, (existing.updatedAt || 0) + 1),
+                },
+              });
+            }
+            continue;
+          }
+          records.push({
+            table: "budgets",
+            record: {
+              id: existing?.id || newId(),
+              categoryId: entry.categoryId,
+              workspaceId: ws,
+              monthlyLimit: limitMinor / 100,
+              monthlyLimitMinor: limitMinor,
+              deleted: 0,
+              updatedAt: Math.max(nowMs + seq++, (existing?.updatedAt || 0) + 1),
+            },
+          });
+        }
+
+        if (monthKey) {
+          const existingPeriod = (tables.budget_periods || []).find(
+            (p) => (p.workspaceId || "personal") === ws && p.monthKey === monthKey
+          );
+          records.push({
+            table: "budget_periods",
+            record: {
+              id: existingPeriod?.id || newId(),
+              workspaceId: ws,
+              monthKey,
+              status: status === "opted_out" ? "opted_out" : "completed",
+              completedAt: new Date(nowMs).toISOString(),
+              note: note ? String(note).trim().slice(0, 500) : null,
+              deleted: 0,
+              updatedAt: Math.max(nowMs + seq++, (existingPeriod?.updatedAt || 0) + 1),
+            },
+          });
+        }
+
+        if (records.length > 0) await commitBatch(records);
+      },
+      async optOutBudgetPeriod({ workspaceId = "personal", monthKey, note = null }) {
+        const ws = workspaceId || "personal";
+        const existingPeriod = (tables.budget_periods || []).find(
+          (p) => (p.workspaceId || "personal") === ws && p.monthKey === monthKey
+        );
+        return save("budget_periods", {
+          id: existingPeriod?.id,
+          workspaceId: ws,
+          monthKey,
+          status: "opted_out",
+          completedAt: new Date().toISOString(),
+          note: note ? String(note).trim().slice(0, 500) : null,
+        });
+      },
+
+      // --- Personal & Business-scoped borrowing, lending, external projects & third-party funds ---
       async addPersonalObligation(input) {
-        const res = buildPersonalObligation(input);
+        let contactId = input.contactId || null;
+        let contactRecords = [];
+        if (!contactId && (input.counterparty || "").trim()) {
+          const ensured = ensureUnifiedContactRecords(
+            {
+              displayName: input.counterparty,
+              phone: input.phone,
+              email: input.email,
+            },
+            {
+              contacts: tables.contacts,
+              contactMethods: tables.contact_methods,
+            }
+          );
+          if (ensured.ok) {
+            contactId = ensured.contact.id;
+            contactRecords = ensured.records || [];
+          }
+        }
+        const res = buildPersonalObligation({ ...input, contactId });
         if (!res.ok) throw new Error(res.error);
         const rec = res.records[0].record;
-        await commitBatch(res.records, {
-          workspaceId: "personal",
+        const wsId = rec.workspaceId || "personal";
+        const allRecords = [...contactRecords, ...res.records];
+
+        if (input.linkLedgerTransaction && wsId === "personal") {
+          const cls = rec.kind === "borrowed" ? "loan_received" : "loan_given";
+          const sysCat = tables.categories.find(
+            (c) => !c.businessId && c.classification === cls && !c.archived
+          );
+          allRecords.push({
+            table: "transactions",
+            record: {
+              id: newId(),
+              workspaceId: "personal",
+              type: rec.kind === "borrowed" ? "income" : "expense",
+              classification: cls,
+              amount: rec.principalMinor / 100,
+              amountMinor: rec.principalMinor,
+              categoryId: sysCat?.id || null,
+              obligationId: rec.id,
+              contactId,
+              counterpartyName: rec.counterparty,
+              note:
+                input.ledgerNote ||
+                `${rec.kind === "borrowed" ? "Loan received from" : "Loan given to"} ${rec.counterparty}${rec.notes ? ` · ${rec.notes}` : ""}`,
+              date: rec.issuedDate,
+              cancelled: 0,
+              reversalOf: null,
+              cancelReason: null,
+              updatedAt: Date.now() + 5,
+              deleted: 0,
+            },
+          });
+        }
+
+        await commitBatch(allRecords, {
+          workspaceId: wsId,
           action: `personal_${rec.kind}.created`,
           entityType: "personal_obligation",
           entityId: rec.id,
-          summary: `${rec.kind === "borrowed" ? "Borrowed from" : "Lent to"} ${rec.counterparty}`,
+          summary: `${rec.kind === "borrowed" ? "Loan received from" : "Loan given to"} ${rec.counterparty}`,
         });
         return rec;
       },
@@ -457,10 +652,31 @@ export function DataProvider({ children }) {
 
       async addCustomer(business, input) {
         const ctx = { business, data: businessData(tables, business) };
-        const res = buildCustomer(input, ctx);
+        let contactId = input.contactId || null;
+        let contactRecords = [];
+        if (!contactId && (input.name || "").trim()) {
+          const ensured = ensureUnifiedContactRecords(
+            {
+              displayName: input.name,
+              phone: input.phone,
+              email: input.email,
+              address: input.address,
+              notes: input.notes,
+            },
+            {
+              contacts: tables.contacts,
+              contactMethods: tables.contact_methods,
+            }
+          );
+          if (ensured.ok) {
+            contactId = ensured.contact.id;
+            contactRecords = ensured.records || [];
+          }
+        }
+        const res = buildCustomer({ ...input, contactId }, ctx);
         if (!res.ok) throw new Error(res.error);
         const rec = res.records[0].record;
-        await commitBatch(res.records, {
+        await commitBatch([...contactRecords, ...res.records], {
           workspaceId: business.id,
           action: input.id ? "customer.updated" : "customer.created",
           entityType: "customer",
@@ -641,6 +857,122 @@ export function DataProvider({ children }) {
         return res;
       },
 
+      async allocateContactPayment(payload) {
+        const isOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+        if (isOnline && hasAuthSession()) {
+          await syncNow().catch(() => {});
+          try {
+            const apiRes = await api.allocateDebtPayment({
+              contactId: payload.contactId || null,
+              direction: payload.direction,
+              totalAmountMinor: payload.totalAmountMinor,
+              strategy: payload.strategy,
+              obligationIds: (payload.obligations || []).map((o) => o.id),
+              manualAllocations: payload.manualAllocations || [],
+              explicitSplit: payload.explicitSplit || null,
+              date: payload.date,
+              channel: payload.channel || null,
+              reference: payload.reference || null,
+              note: payload.note || null,
+            });
+            if (apiRes?.records?.length) {
+              for (const item of apiRes.records) {
+                await put(item.table, {
+                  ...item.record,
+                  deleted: 0,
+                  dirty: 0,
+                });
+              }
+              await reload();
+              return apiRes;
+            }
+          } catch (err) {
+            if (typeof navigator !== "undefined" && navigator.onLine === false) {
+              // Offline fallback below
+            } else {
+              throw err;
+            }
+          }
+        }
+        const batch = buildAllocationBatch(payload, new Date());
+        if (!batch.ok) throw new Error(batch.error);
+        await commitBatch(batch.records);
+        return batch;
+      },
+
+      async mergeUnifiedContacts({ targetGroup, sourceGroups = [], reason = "Manual contact merge" }) {
+        if (!targetGroup) throw new Error("Choose a primary contact to merge into.");
+        let targetContactId = targetGroup.contactId || null;
+        if (!targetContactId) {
+          const ensured = ensureUnifiedContactRecords(
+            {
+              displayName: targetGroup.displayName,
+              phone: targetGroup.phone,
+              email: targetGroup.email,
+              address: targetGroup.address,
+            },
+            {
+              contacts: tables.contacts,
+              contactMethods: tables.contact_methods,
+            }
+          );
+          if (!ensured.ok) throw new Error(ensured.error);
+          targetContactId = ensured.contact.id;
+          await commitBatch(ensured.records);
+        }
+
+        const sourceContactIds = [];
+        const customerIds = [...(targetGroup.linkedCustomers || []).map((c) => c.id)];
+        const obligationIds = [...(targetGroup.obligations || []).filter((o) => o.obligationType === "business").map((o) => o.id)];
+        const personalObligationIds = [...(targetGroup.obligations || []).filter((o) => o.obligationType === "personal").map((o) => o.id)];
+
+        for (const sg of sourceGroups) {
+          if (sg.contactId && sg.contactId !== targetContactId) sourceContactIds.push(sg.contactId);
+          for (const c of sg.linkedCustomers || []) customerIds.push(c.id);
+          for (const o of sg.obligations || []) {
+            if (o.obligationType === "business") obligationIds.push(o.id);
+            else personalObligationIds.push(o.id);
+          }
+        }
+
+        const payload = {
+          targetContactId,
+          sourceContactIds: [...new Set(sourceContactIds)],
+          customerIds: [...new Set(customerIds)],
+          obligationIds: [...new Set(obligationIds)],
+          personalObligationIds: [...new Set(personalObligationIds)],
+          reason,
+        };
+
+        const isOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+        if (isOnline && hasAuthSession()) {
+          await syncNow().catch(() => {});
+          try {
+            const apiRes = await api.mergeContactsApi(payload);
+            if (apiRes?.records?.length) {
+              for (const item of apiRes.records) {
+                await put(item.table, {
+                  ...item.record,
+                  deleted: item.record.deleted ? 1 : 0,
+                  dirty: 0,
+                });
+              }
+              await reload();
+              return apiRes;
+            }
+          } catch (err) {
+            if (typeof navigator !== "undefined" && navigator.onLine !== false) {
+              throw err;
+            }
+          }
+        }
+
+        const mergeRes = buildContactMerge(payload, tables, new Date());
+        if (!mergeRes.ok) throw new Error(mergeRes.error);
+        await commitBatch(mergeRes.records);
+        return mergeRes;
+      },
+
       async addTransfer({ fromWorkspace, toWorkspace, amountMinor, date, note }) {
         const rec = await save("transfers", {
           fromWorkspace,
@@ -673,6 +1005,17 @@ export function DataProvider({ children }) {
         }),
 
       markNotificationRead: (id) => save("notifications", { id, read: 1 }),
+      async markAllNotificationsRead() {
+        const unread = (tables.notifications || []).filter((n) => !n.deleted && !n.read);
+        if (!unread.length) return;
+        const now = Date.now();
+        await commitBatch(
+          unread.map((n, i) => ({
+            table: "notifications",
+            record: { ...n, read: 1, updatedAt: Math.max(now + i, (n.updatedAt || 0) + 1), deleted: 0 },
+          }))
+        );
+      },
 
       // --- Persistent AI Coach conversations & messages ---
       async createAiConversation({ workspaceId = "personal", title = "New conversation" } = {}) {
@@ -770,6 +1113,7 @@ export function DataProvider({ children }) {
     () =>
       personalLedgerSummary({
         transactions: tables.transactions,
+        categories: tables.categories,
         personalObligations: tables.personal_obligations,
         personalRepayments: tables.personal_repayments,
         externalProjects: tables.external_projects,
@@ -778,6 +1122,7 @@ export function DataProvider({ children }) {
       }),
     [
       tables.transactions,
+      tables.categories,
       tables.personal_obligations,
       tables.personal_repayments,
       tables.external_projects,
@@ -786,10 +1131,25 @@ export function DataProvider({ children }) {
     ]
   );
 
+  const unifiedDebt = useMemo(
+    () =>
+      buildUnifiedDebtOverview({
+        userCurrency: user?.currency || "NGN",
+        businesses: tables.businesses.filter((b) => !b.archived),
+        tables,
+      }),
+    [user?.currency, tables]
+  );
+
   const fmt = useMemo(() => makeFormatter(user?.currency), [user]);
   const model = useMemo(
     () => buildModel(activeTransactions, personalCategories),
     [activeTransactions, personalCategories]
+  );
+
+  const personalBudgets = useMemo(
+    () => (tables.budgets || []).filter((b) => (b.workspaceId || "personal") === "personal"),
+    [tables.budgets]
   );
 
   const value = useMemo(
@@ -804,15 +1164,22 @@ export function DataProvider({ children }) {
       transactions: activeTransactions,
       allTransactions: tables.transactions,
       goals: tables.savings_goals,
-      budgets: tables.budgets,
+      budgets: personalBudgets,
+      allBudgets: tables.budgets || [],
+      budgetPeriods: tables.budget_periods || [],
       personalObligations: tables.personal_obligations,
       personalRepayments: tables.personal_repayments,
       externalProjects: tables.external_projects,
       projectEntries: tables.project_entries,
       personalLedger,
+      unifiedDebt,
       // Business collections
       businesses: tables.businesses.filter((b) => !b.archived),
       allBusinesses: tables.businesses,
+      contacts: tables.contacts || [],
+      contactMethods: tables.contact_methods || [],
+      obligationAllocations: tables.obligation_allocations || [],
+      debtAuditLogs: tables.debt_audit_logs || [],
       customers: tables.customers,
       channels: tables.channels,
       sales: tables.sales,
@@ -828,7 +1195,7 @@ export function DataProvider({ children }) {
       model,
       ...actions,
     }),
-    [ready, tables, activeWorkspace, personalCategories, activePersonalCategories, activeTransactions, personalLedger, fmt, model, actions]
+    [ready, tables, activeWorkspace, personalCategories, activePersonalCategories, activeTransactions, personalBudgets, personalLedger, unifiedDebt, fmt, model, actions]
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

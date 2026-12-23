@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useData } from "../lib/store.jsx";
@@ -18,6 +18,7 @@ import { fmtMinor, parseMoney } from "../../../shared/money.js";
 import { dueRecurring } from "../../../shared/ops.js";
 import { buildHistoryPeriodOptions, inPeriod, resolvePeriod } from "../../../shared/periods.js";
 import { buildReminderPreview, mailLink, validateRenderedReminder, waLink } from "../../../shared/reminders.js";
+import { isSystemCategory } from "../../../shared/classification.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import StatCard from "../components/StatCard.jsx";
 import SegmentedTabs from "../components/SegmentedTabs.jsx";
@@ -28,12 +29,15 @@ import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
+import InlineSelectorBar from "../components/InlineSelectorBar.jsx";
+import InlineCategoryModal from "../components/InlineCategoryModal.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
 
 const kfmt = (v) => compactAxisFmt(v / 100);
 const todayInput = () => toInputDate(new Date());
 
 export default function Business() {
+  const navigate = useNavigate();
   const { user } = useAuth();
   const toast = useToast();
   const palette = useChartPalette();
@@ -55,6 +59,9 @@ export default function Business() {
     recordRepayment,
     reversePayment,
     cancelObligation,
+    addPersonalObligation,
+    recordPersonalRepayment,
+    reversePersonalRepayment,
     addTransfer,
     logReminder,
   } = useData();
@@ -131,6 +138,14 @@ export default function Business() {
   const [cEmail, setCEmail] = useState("");
   const [cAddress, setCAddress] = useState("");
 
+  // Quick-add customer inline inside Sale / Loan forms ("sale" | "loan" | null)
+  const [quickCustTarget, setQuickCustTarget] = useState(null);
+  const [qcName, setQcName] = useState("");
+  const [qcPhone, setQcPhone] = useState("");
+  const [qcEmail, setQcEmail] = useState("");
+  const [qcBusy, setQcBusy] = useState(false);
+  const [qcError, setQcError] = useState("");
+
   // Loan form
   const [lCustId, setLCustId] = useState("");
   const [lPrincipal, setLPrincipal] = useState("");
@@ -141,6 +156,18 @@ export default function Business() {
   const [lInstallments, setLInstallments] = useState("1");
   const [lNotes, setLNotes] = useState("");
   const [lFormError, setLFormError] = useState("");
+
+  // Business borrowing (Loan Received) form & repayment state
+  const [bLender, setBLender] = useState("");
+  const [bPhone, setBPhone] = useState("");
+  const [bEmail, setBEmail] = useState("");
+  const [bPrincipal, setBPrincipal] = useState("");
+  const [bInterest, setBInterest] = useState("0");
+  const [bFee, setBFee] = useState("0");
+  const [bDueDate, setBDueDate] = useState(todayInput());
+  const [bNotes, setBNotes] = useState("");
+  const [bBusy, setBBusy] = useState(false);
+  const [bRepaySplit, setBRepaySplit] = useState({}); // obId -> { p, i, f, channel }
 
   // Repayment inputs keyed by obligationId
   const [repayAmt, setRepayAmt] = useState({});
@@ -153,6 +180,7 @@ export default function Business() {
   const [custBusy, setCustBusy] = useState(false);
   const [loanBusy, setLoanBusy] = useState(false);
   const [repayBusyId, setRepayBusyId] = useState(null);
+  const [creatingCat, setCreatingCat] = useState(false);
 
   const periodOptions = useMemo(() => {
     const dates = [
@@ -216,7 +244,9 @@ export default function Business() {
     const custRows = data.customers.map((c) => customerState(c, data));
     const custSummary = customerDirectorySummary(custRows);
     const aging = agingBuckets(obRows);
-    const bizCats = allCategories.filter((c) => !c.archived && (!c.businessId || c.businessId === activeBusiness.id));
+    const bizCats = allCategories.filter(
+      (c) => !c.archived && !isSystemCategory(c) && (!c.businessId || c.businessId === activeBusiness.id)
+    );
     return {
       data,
       summary,
@@ -407,6 +437,44 @@ export default function Business() {
     }
   }
 
+  function openQuickCustomer(target) {
+    setQcError("");
+    setQuickCustTarget((cur) => (cur === target ? null : target));
+  }
+
+  async function handleQuickAddCustomer(target) {
+    if (!activeBusiness || qcBusy) return;
+    const trimmed = qcName.trim();
+    if (!trimmed) {
+      setQcError("Enter the customer name.");
+      return;
+    }
+    setQcError("");
+    setQcBusy(true);
+    try {
+      const created = await addCustomer(activeBusiness, {
+        name: trimmed,
+        phone: qcPhone.trim(),
+        email: qcEmail.trim(),
+        address: "",
+      });
+      if (target === "sale") {
+        setSCustomerId(created.id);
+      } else if (target === "loan") {
+        setLCustId(created.id);
+      }
+      setQcName("");
+      setQcPhone("");
+      setQcEmail("");
+      setQuickCustTarget(null);
+      toast.success(`Customer “${created.name}” added & selected`);
+    } catch (err) {
+      setQcError(err.message || "Could not add customer.");
+    } finally {
+      setQcBusy(false);
+    }
+  }
+
   async function handleAddLoan(e) {
     e.preventDefault();
     if (!activeBusiness || loanBusy) return;
@@ -524,43 +592,59 @@ export default function Business() {
         <div>
           <p className="eyebrow">Multi-business workspace</p>
           <h1>{showConsolidated ? "Business Hub & Overview" : activeBusiness.name}</h1>
+          <InlineSelectorBar
+            items={[
+              {
+                id: "workspace",
+                icon: "business",
+                value: showConsolidated ? "consolidated" : activeBusiness.id,
+                label: showConsolidated
+                  ? `All Businesses (${businesses.length})`
+                  : `${activeBusiness.name}`,
+                ariaLabel: "Select business workspace",
+                options: [
+                  { value: "consolidated", label: `Consolidated Overview (${businesses.length})` },
+                  ...businesses.map((b) => ({ value: b.id, label: `${b.name} (${b.currency})` })),
+                ],
+                onChange: setSelectedWs,
+              },
+              {
+                id: "period",
+                icon: "calendar",
+                value: periodId,
+                label: periodOptions.find((o) => o.id === periodId)?.label || period.label,
+                ariaLabel: "Reporting period",
+                align: "right",
+                keepOpenOnValues: ["custom"],
+                options: periodOptions.map((opt) => ({ value: opt.id, label: opt.label })),
+                onChange: setPeriodId,
+              },
+            ]}
+            extra={
+              periodId === "custom" ? (
+                <div className="dash-inline-dates">
+                  <input
+                    type="date"
+                    className="filters__date"
+                    aria-label="From date"
+                    value={customFrom}
+                    max={customTo || undefined}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                  />
+                  <input
+                    type="date"
+                    className="filters__date"
+                    aria-label="To date"
+                    value={customTo}
+                    min={customFrom || undefined}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                  />
+                </div>
+              ) : null
+            }
+          />
         </div>
         <div className="coach-toolbar">
-          <Select
-            value={showConsolidated ? "consolidated" : activeBusiness.id}
-            onChange={(e) => setSelectedWs(e.target.value)}
-            aria-label="Select business workspace"
-          >
-            <option value="consolidated">Consolidated Overview ({businesses.length})</option>
-            {businesses.map((b) => (
-              <option key={b.id} value={b.id}>{b.name} ({b.currency})</option>
-            ))}
-          </Select>
-          <Select value={periodId} onChange={(e) => setPeriodId(e.target.value)} aria-label="Reporting period">
-            {periodOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>{opt.label}</option>
-            ))}
-          </Select>
-          {periodId === "custom" && (
-            <div className="filters__dates">
-              <input
-                type="date"
-                className="filters__date"
-                aria-label="From date"
-                value={customFrom}
-                max={customTo || undefined}
-                onChange={(e) => setCustomFrom(e.target.value)}
-              />
-              <input
-                type="date"
-                className="filters__date"
-                aria-label="To date"
-                value={customTo}
-                min={customFrom || undefined}
-                onChange={(e) => setCustomTo(e.target.value)}
-              />
-            </div>
-          )}
           {!showConsolidated && activeBusiness && (
             <button
               type="button"
@@ -736,13 +820,14 @@ export default function Business() {
               label="Business modules"
               value={tab}
               onChange={setTab}
+              maxMobileVisible={3}
               options={[
-                ["overview", "Overview"],
-                ["sales", `Sales (${bizView.salesRows.length})`],
-                ["expenses", `Expenses (${bizView.expenseRows.length})`],
-                ["customers", `Customers (${bizView.custRows.length})`],
-                ["credit", `Credit & Loans (${bizView.obRows.length})`],
-                ["profile", "Profile & Templates"],
+                ["overview", "Overview", "Overview"],
+                ["sales", `Sales (${bizView.salesRows.length})`, "Sales"],
+                ["expenses", `Expenses (${bizView.expenseRows.length})`, "Expenses"],
+                ["customers", `Customers (${bizView.custRows.length})`, "Customers"],
+                ["credit", `Credit & Loans (${bizView.obRows.length})`, "Credit"],
+                ["profile", "Profile & Templates", "Profile"],
               ]}
             />
           </div>
@@ -785,7 +870,11 @@ export default function Business() {
                   icon="credit"
                   onClick={() => setTab("credit")}
                   ariaLabel={`Credit and Loans Due ${mf(bizView.summary.outstanding.totalMinor)} — Open Credit and Loans`}
-                  hint={`Overdue: ${mf(bizView.summary.overdue.minor)}`}
+                  hint={
+                    bizView.summary.liabilities?.borrowedOutstandingMinor > 0
+                      ? `Loans owed by business: ${mf(bizView.summary.liabilities.borrowedOutstandingMinor)}`
+                      : `Overdue: ${mf(bizView.summary.overdue.minor)}`
+                  }
                 />
               </div>
 
@@ -876,12 +965,84 @@ export default function Business() {
                       }
                     }} required /></label>
                   </div>
-                  <label>Customer {sPaidMode === "credit" ? "(required for credit)" : "(optional)"}
-                    <Select value={sCustomerId} onChange={(e) => setSCustomerId(e.target.value)} required={sPaidMode === "credit"} placeholder="Walk-in customer" aria-label="Sale customer">
+                  <div className="field-with-action">
+                    <div className="field-with-action__head">
+                      <label htmlFor="sale-customer-select">
+                        Customer {sPaidMode === "credit" ? "(required for credit)" : "(optional)"}
+                      </label>
+                      <button
+                        type="button"
+                        className="inline-add-link"
+                        onClick={() => openQuickCustomer("sale")}
+                      >
+                        <Icon name={quickCustTarget === "sale" ? "x" : "plus"} size={13} />
+                        {quickCustTarget === "sale" ? "Close" : "New customer"}
+                      </button>
+                    </div>
+                    <Select
+                      id="sale-customer-select"
+                      value={sCustomerId}
+                      onChange={(e) => setSCustomerId(e.target.value)}
+                      required={sPaidMode === "credit"}
+                      placeholder="Walk-in customer"
+                      aria-label="Sale customer"
+                    >
                       <option value="">Walk-in customer</option>
                       {bizView.custRows.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </Select>
-                  </label>
+                    {quickCustTarget === "sale" && (
+                      <div className="quick-cust-box" role="region" aria-label="Quick add customer">
+                        <div className="quick-cust-box__title">Add customer &amp; select for this sale</div>
+                        <input
+                          type="text"
+                          placeholder="Customer name (required)"
+                          aria-label="New customer name"
+                          value={qcName}
+                          onChange={(e) => { setQcName(e.target.value); setQcError(""); }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleQuickAddCustomer("sale");
+                            }
+                          }}
+                        />
+                        <div className="tx-form__row">
+                          <input
+                            type="tel"
+                            placeholder="Phone (WhatsApp, optional)"
+                            aria-label="New customer phone"
+                            value={qcPhone}
+                            onChange={(e) => setQcPhone(e.target.value)}
+                          />
+                          <input
+                            type="email"
+                            placeholder="Email (optional)"
+                            aria-label="New customer email"
+                            value={qcEmail}
+                            onChange={(e) => setQcEmail(e.target.value)}
+                          />
+                        </div>
+                        {qcError && <p className="form-error" role="alert">{qcError}</p>}
+                        <div className="quick-cust-box__actions">
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--small"
+                            onClick={() => { setQuickCustTarget(null); setQcError(""); }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--primary btn--small"
+                            disabled={qcBusy}
+                            onClick={() => handleQuickAddCustomer("sale")}
+                          >
+                            {qcBusy ? "Saving…" : "Save & Select"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   <div className="tx-form__type">
                     {[["full", "Paid in full"], ["credit", "Part-paid / Credit"], ["split", "Split channels"]].map(([id, lbl]) => (
@@ -986,7 +1147,7 @@ export default function Business() {
                           </span>
                         </div>
                         <div className="ledger-row__right">
-                          <span className={`pill pill--${s.status === "paid" ? "ok" : s.status === "cancelled" ? "over" : "warn"}`}>
+                          <span className={`status-text status-text--${s.status === "paid" ? "ok" : s.status === "cancelled" ? "over" : "warn"}`}>
                             {s.status}
                           </span>
                           <b>{mf(s.totalMinor)}</b>
@@ -1048,7 +1209,26 @@ export default function Business() {
                   </div>
                   <div className="tx-form__row">
                     <label>Category
-                      <Select value={eCatId} onChange={(e) => setECatId(e.target.value)} aria-label="Business expense category">
+                      <Select
+                        value={eCatId}
+                        onChange={(e) => setECatId(e.target.value)}
+                        searchable={bizView.bizCats.filter((c) => c.type === "expense").length > 5}
+                        searchPlaceholder="Search categories…"
+                        actions={[
+                          {
+                            label: "Create new category",
+                            icon: "plus",
+                            accent: true,
+                            onClick: () => setCreatingCat(true),
+                          },
+                          {
+                            label: "Manage categories",
+                            icon: "settings",
+                            onClick: () => navigate("/categories"),
+                          },
+                        ]}
+                        aria-label="Business expense category"
+                      >
                         <option value="">Uncategorised</option>
                         {bizView.bizCats.filter((c) => c.type === "expense").map((c) => (
                           <option key={c.id} value={c.id} data-color={c.color}>{c.name}</option>
@@ -1155,12 +1335,82 @@ export default function Business() {
                 <section className="panel">
                   <h2>Issue Cash Loan / Credit Facility</h2>
                   <form className="tx-form" onSubmit={handleAddLoan}>
-                    <label>Customer
-                      <Select value={lCustId} onChange={(e) => setLCustId(e.target.value)} required placeholder="Choose customer…" aria-label="Loan customer">
+                    <div className="field-with-action">
+                      <div className="field-with-action__head">
+                        <label htmlFor="loan-customer-select">Customer</label>
+                        <button
+                          type="button"
+                          className="inline-add-link"
+                          onClick={() => openQuickCustomer("loan")}
+                        >
+                          <Icon name={quickCustTarget === "loan" ? "x" : "plus"} size={13} />
+                          {quickCustTarget === "loan" ? "Close" : "New customer"}
+                        </button>
+                      </div>
+                      <Select
+                        id="loan-customer-select"
+                        value={lCustId}
+                        onChange={(e) => setLCustId(e.target.value)}
+                        required
+                        placeholder="Choose customer…"
+                        aria-label="Loan customer"
+                      >
                         <option value="">Choose customer…</option>
                         {bizView.custRows.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                       </Select>
-                    </label>
+                      {quickCustTarget === "loan" && (
+                        <div className="quick-cust-box" role="region" aria-label="Quick add customer">
+                          <div className="quick-cust-box__title">Add customer &amp; select for this loan</div>
+                          <input
+                            type="text"
+                            placeholder="Customer name (required)"
+                            aria-label="New customer name"
+                            value={qcName}
+                            onChange={(e) => { setQcName(e.target.value); setQcError(""); }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleQuickAddCustomer("loan");
+                              }
+                            }}
+                          />
+                          <div className="tx-form__row">
+                            <input
+                              type="tel"
+                              placeholder="Phone (WhatsApp, optional)"
+                              aria-label="New customer phone"
+                              value={qcPhone}
+                              onChange={(e) => setQcPhone(e.target.value)}
+                            />
+                            <input
+                              type="email"
+                              placeholder="Email (optional)"
+                              aria-label="New customer email"
+                              value={qcEmail}
+                              onChange={(e) => setQcEmail(e.target.value)}
+                            />
+                          </div>
+                          {qcError && <p className="form-error" role="alert">{qcError}</p>}
+                          <div className="quick-cust-box__actions">
+                            <button
+                              type="button"
+                              className="btn btn--ghost btn--small"
+                              onClick={() => { setQuickCustTarget(null); setQcError(""); }}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--primary btn--small"
+                              disabled={qcBusy}
+                              onClick={() => handleQuickAddCustomer("loan")}
+                            >
+                              {qcBusy ? "Saving…" : "Save & Select"}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                     <div className="tx-form__row">
                       <label>Principal amount<input type="number" step="0.01" min="0" value={lPrincipal} onChange={(e) => setLPrincipal(e.target.value)} required /></label>
                       <label>Flat interest (%)<input type="number" step="0.1" min="0" value={lRate} onChange={(e) => setLRate(e.target.value)} /></label>
@@ -1220,7 +1470,7 @@ export default function Business() {
                               Issued {new Date(ob.issuedDate).toLocaleDateString()} · Due {new Date(ob.dueDate).toLocaleDateString()}
                             </span>
                           </div>
-                          <span className={`pill pill--${ob.status === "paid" ? "ok" : ob.status === "overdue" || ob.status === "cancelled" ? "over" : "warn"}`}>
+                          <span className={`status-text status-text--${ob.status === "paid" ? "ok" : ob.status === "overdue" || ob.status === "cancelled" ? "over" : "warn"}`}>
                             {ob.label}
                           </span>
                         </div>
@@ -1321,6 +1571,220 @@ export default function Business() {
                   </div>
                 )}
               </section>
+
+              <div className="two-col" style={{ marginTop: 24 }}>
+                <section className="panel">
+                  <h2>Record Business Loan Received</h2>
+                  <p className="muted" style={{ marginTop: 2, marginBottom: 12 }}>
+                    Funds borrowed for {activeBusiness.name} increase business cash &amp; loan liability — not sales revenue.
+                  </p>
+                  <form
+                    className="tx-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!bLender.trim() || !bPrincipal || bBusy) return;
+                      setBBusy(true);
+                      try {
+                        const pMinor = parseMoney(bPrincipal);
+                        if (!Number.isSafeInteger(pMinor) || pMinor <= 0) {
+                          throw new Error("Enter a principal amount above 0.");
+                        }
+                        const iMinor = parseMoney(bInterest || "0");
+                        const fMinor = parseMoney(bFee || "0");
+                        const safeIMinor = Number.isSafeInteger(iMinor) && iMinor > 0 ? iMinor : 0;
+                        const safeFMinor = Number.isSafeInteger(fMinor) && fMinor > 0 ? fMinor : 0;
+                        const interestRate = safeIMinor > 0 ? Number(((safeIMinor / pMinor) * 100).toFixed(6)) : 0;
+                        await addPersonalObligation({
+                          kind: "borrowed",
+                          workspaceId: activeBusiness.id,
+                          counterparty: bLender.trim(),
+                          phone: bPhone.trim() || null,
+                          email: bEmail.trim() || null,
+                          principalMinor: pMinor,
+                          interestRate,
+                          feeMinor: safeFMinor,
+                          dueDate: inputDateToISO(bDueDate || todayInput()),
+                          notes: bNotes.trim() || null,
+                        });
+                        setBLender("");
+                        setBPhone("");
+                        setBEmail("");
+                        setBPrincipal("");
+                        setBInterest("0");
+                        setBFee("0");
+                        setBNotes("");
+                        toast.success("Business loan liability recorded");
+                      } catch (err) {
+                        toast.error(err.message);
+                      } finally {
+                        setBBusy(false);
+                      }
+                    }}
+                  >
+                    <label>
+                      Lender Name
+                      <input value={bLender} onChange={(e) => setBLender(e.target.value)} placeholder="Bank, investor, or supplier" required />
+                    </label>
+                    <div className="tx-form__row">
+                      <label>Phone (optional)<input value={bPhone} onChange={(e) => setBPhone(e.target.value)} placeholder="080..." /></label>
+                      <label>Email (optional)<input type="email" value={bEmail} onChange={(e) => setBEmail(e.target.value)} /></label>
+                    </div>
+                    <div className="tx-form__row" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+                      <label>Principal<input type="number" step="0.01" min="0.01" value={bPrincipal} onChange={(e) => setBPrincipal(e.target.value)} required /></label>
+                      <label>Interest<input type="number" step="0.01" min="0" value={bInterest} onChange={(e) => setBInterest(e.target.value)} /></label>
+                      <label>Fee<input type="number" step="0.01" min="0" value={bFee} onChange={(e) => setBFee(e.target.value)} /></label>
+                    </div>
+                    <div className="tx-form__row">
+                      <label>Due Date<input type="date" value={bDueDate} onChange={(e) => setBDueDate(e.target.value)} required /></label>
+                      <label>Notes<input value={bNotes} onChange={(e) => setBNotes(e.target.value)} placeholder="Working capital facility" /></label>
+                    </div>
+                    <button type="submit" className="btn btn--primary" disabled={bBusy}>
+                      {bBusy ? "Saving…" : "Record Loan Received"}
+                    </button>
+                  </form>
+                </section>
+
+                <section className="panel">
+                  <div className="panel__head" style={{ marginBottom: 12 }}>
+                    <h2 style={{ margin: 0 }}>
+                      Business Loans Owed ({bizView.summary.liabilities?.borrowedCount || 0})
+                    </h2>
+                    <strong className={(bizView.summary.liabilities?.borrowedOutstandingMinor || 0) > 0 ? "text-neg tabular-nums" : "tabular-nums"}>
+                      {mf(bizView.summary.liabilities?.borrowedOutstandingMinor || 0)}
+                    </strong>
+                  </div>
+                  {!(bizView.summary.liabilities?.items?.length) ? (
+                    <EmptyState icon="wallet" title="No active business loans">
+                      Loans received for this business appear here with separate principal &amp; interest repayments.
+                    </EmptyState>
+                  ) : (
+                    <div className="ob-list">
+                      {bizView.summary.liabilities.items.map((st) => {
+                        const sp = bRepaySplit[st.id] || { p: "", i: "", f: "", channel: bizView.channels[0] || "Bank transfer" };
+                        return (
+                          <article key={st.id} className="ob-card">
+                            <div className="ob-card__head">
+                              <div>
+                                <strong>{st.counterparty}</strong>
+                                <span className="muted-text">
+                                  Due {new Date(st.dueDate).toLocaleDateString()} · {st.label}
+                                </span>
+                              </div>
+                              <strong className={st.outstandingMinor > 0 ? "text-neg tabular-nums" : "tabular-nums"}>
+                                {mf(st.outstandingMinor)}
+                              </strong>
+                            </div>
+                            <div className="ob-card__nums">
+                              <span>Principal left: <b>{mf(st.principalOutstandingMinor)}</b></span>
+                              <span>Charges left: <b>{mf((st.interestOutstandingMinor || 0) + (st.feeOutstandingMinor || 0))}</b></span>
+                            </div>
+                            {st.outstandingMinor > 0 && (
+                              <div className="ob-card__actions" style={{ flexWrap: "wrap" }}>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="Principal"
+                                  aria-label={`Principal repayment for ${st.counterparty}`}
+                                  value={sp.p}
+                                  onChange={(e) => setBRepaySplit((prev) => ({ ...prev, [st.id]: { ...sp, p: e.target.value } }))}
+                                />
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="Interest"
+                                  aria-label={`Interest expense for ${st.counterparty}`}
+                                  value={sp.i}
+                                  onChange={(e) => setBRepaySplit((prev) => ({ ...prev, [st.id]: { ...sp, i: e.target.value } }))}
+                                />
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  placeholder="Fee"
+                                  aria-label={`Loan fee for ${st.counterparty}`}
+                                  value={sp.f}
+                                  onChange={(e) => setBRepaySplit((prev) => ({ ...prev, [st.id]: { ...sp, f: e.target.value } }))}
+                                />
+                                <Select
+                                  value={sp.channel}
+                                  onChange={(e) => setBRepaySplit((prev) => ({ ...prev, [st.id]: { ...sp, channel: e.target.value } }))}
+                                  aria-label="Business loan repayment channel"
+                                >
+                                  {bizView.channels.map((c) => <option key={c} value={c}>{c}</option>)}
+                                </Select>
+                                <button
+                                  type="button"
+                                  className="btn btn--primary btn--small"
+                                  disabled={repayBusyId === st.id}
+                                  onClick={async () => {
+                                    const pMinor = parseMoney(sp.p || "0") || 0;
+                                    const iMinor = parseMoney(sp.i || "0") || 0;
+                                    const fMinor = parseMoney(sp.f || "0") || 0;
+                                    const tot = pMinor + iMinor + fMinor;
+                                    if (tot <= 0) return toast.error("Enter principal, interest, or fee above 0.");
+                                    setRepayBusyId(st.id);
+                                    try {
+                                      await recordPersonalRepayment({
+                                        obligationId: st.id,
+                                        amountMinor: tot,
+                                        principalMinor: pMinor,
+                                        interestMinor: iMinor,
+                                        feeMinor: fMinor,
+                                        channel: sp.channel,
+                                        date: new Date().toISOString(),
+                                      });
+                                      setBRepaySplit((prev) => ({ ...prev, [st.id]: { ...sp, p: "", i: "", f: "" } }));
+                                      toast.success("Business loan repayment recorded");
+                                    } catch (err) {
+                                      toast.error(err.message);
+                                    } finally {
+                                      setRepayBusyId(null);
+                                    }
+                                  }}
+                                >
+                                  {repayBusyId === st.id ? "Saving…" : "Record Split Repayment"}
+                                </button>
+                              </div>
+                            )}
+                            {st.repayments?.length > 0 && (
+                              <div className="ob-payments">
+                                {st.repayments.map((rp) => (
+                                  <div key={rp.id} className="ob-payment-row">
+                                    <span>
+                                      {new Date(rp.date).toLocaleDateString()} · {rp.channel || "Transfer"} · {rp.reference}
+                                    </span>
+                                    <div className="ob-payment-row__right">
+                                      <b>{mf(rp.amountMinor)}</b>
+                                      {!rp.reversalOf && !st.repayments.some((x) => x.reversalOf === rp.id) && (
+                                        <button
+                                          type="button"
+                                          className="btn btn--ghost btn--small"
+                                          onClick={async () => {
+                                            try {
+                                              await reversePersonalRepayment(rp.id, "Reversed from business credit tab");
+                                              toast.info(`Reversed ${rp.reference}`);
+                                            } catch (err) {
+                                              toast.error(err.message);
+                                            }
+                                          }}
+                                        >
+                                          Reverse
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
             </>
           )}
           {tab === "profile" && (
@@ -1475,6 +1939,17 @@ export default function Business() {
           </div>
         </div>
       )}
+      <InlineCategoryModal
+        open={creatingCat && Boolean(activeBusiness)}
+        defaultType="expense"
+        lockType
+        businessId={activeBusiness?.id || null}
+        workspaceLabel={activeBusiness?.name || "Business"}
+        onClose={() => setCreatingCat(false)}
+        onCreated={(created) => {
+          setECatId(created.id);
+        }}
+      />
     </div>
   );
 }

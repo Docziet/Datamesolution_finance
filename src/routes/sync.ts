@@ -1,17 +1,22 @@
 import { Router } from "express";
-import { and, asc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db/index.ts";
 import {
   aiConversations,
   aiMessages,
   bizExpenses,
+  budgetPeriods,
   budgets,
   businesses,
   categories,
   channels,
+  contactMethods,
+  contacts,
   customers,
+  debtAuditLogs,
   externalProjects,
   notifications,
+  obligationAllocations,
   obligations,
   payments,
   personalObligations,
@@ -36,11 +41,14 @@ const router = Router();
 router.use(requireAuth);
 
 const DRIZZLE_TABLES: Record<string, any> = {
+  contacts,
+  contact_methods: contactMethods,
   businesses,
   categories,
   transactions,
   savings_goals: savingsGoals,
   budgets,
+  budget_periods: budgetPeriods,
   customers,
   channels,
   sales,
@@ -50,10 +58,12 @@ const DRIZZLE_TABLES: Record<string, any> = {
   transfers,
   personal_obligations: personalObligations,
   personal_repayments: personalRepayments,
+  obligation_allocations: obligationAllocations,
   external_projects: externalProjects,
   project_entries: projectEntries,
   notifications,
   reminder_log: reminderLog,
+  debt_audit_logs: debtAuditLogs,
   ai_conversations: aiConversations,
   ai_messages: aiMessages,
 };
@@ -147,6 +157,77 @@ router.post("/", async (req: AuthRequest, res) => {
         }
 
         const values = normalize(table, rec);
+        const isDeleted = rec.deleted ? 1 : 0;
+
+        if (table === "categories" && isDeleted === 0) {
+          const scopeExpr = sql`COALESCE(${categories.businessId}, '') = ${values.businessId ?? ""}`;
+          const normName = String(values.name || "").trim().toLowerCase();
+
+          // Block brand-new client-side system category fan-out from cached devices; updates to existing rows remain allowed.
+          if (!existing && (Number(values.isSystem) === 1 || values.systemKey)) {
+            skipped++;
+            continue;
+          }
+
+          const dupConds = [
+            eq(categories.userId, userId),
+            eq(categories.deleted, 0),
+            ne(categories.id, rec.id),
+            scopeExpr,
+          ];
+
+          const existingByName = await tx
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(...dupConds, sql`LOWER(TRIM(${categories.name})) = ${normName}`))
+            .limit(1);
+
+          if (existingByName[0]) {
+            skipped++;
+            stale.push({ table: "categories", id: existingByName[0].id });
+            rejected.push({
+              table,
+              id: rec.id,
+              reason: `A category named "${String(values.name || "").trim()}" already exists in this workspace.`,
+            });
+            continue;
+          }
+
+          if (values.systemKey) {
+            const existingByKey = await tx
+              .select({ id: categories.id })
+              .from(categories)
+              .where(and(...dupConds, eq(categories.systemKey, values.systemKey)))
+              .limit(1);
+            if (existingByKey[0]) {
+              skipped++;
+              stale.push({ table: "categories", id: existingByKey[0].id });
+              continue;
+            }
+          }
+        }
+
+        if (table === "budget_periods" && isDeleted === 0) {
+          const existingPeriod = await tx
+            .select({ id: budgetPeriods.id })
+            .from(budgetPeriods)
+            .where(
+              and(
+                eq(budgetPeriods.userId, userId),
+                eq(budgetPeriods.deleted, 0),
+                ne(budgetPeriods.id, rec.id),
+                eq(budgetPeriods.workspaceId, values.workspaceId || "personal"),
+                eq(budgetPeriods.monthKey, values.monthKey)
+              )
+            )
+            .limit(1);
+          if (existingPeriod[0]) {
+            skipped++;
+            stale.push({ table: "budget_periods", id: existingPeriod[0].id });
+            continue;
+          }
+        }
+
         txSeq = nextSeq();
         const row = {
           id: rec.id,
@@ -154,7 +235,7 @@ router.post("/", async (req: AuthRequest, res) => {
           ...values,
           updatedAt: Number(rec.updatedAt),
           syncedAt: txSeq,
-          deleted: rec.deleted ? 1 : 0,
+          deleted: isDeleted,
         };
 
         await tx

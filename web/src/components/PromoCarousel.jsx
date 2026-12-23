@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { usePopup } from "../context/PopupContext.jsx";
+import { POPUP_LEVELS } from "../../../shared/notifications.js";
 import Icon from "./Icon.jsx";
 
 const PROMO_CARDS = [
@@ -29,6 +31,7 @@ const PROMO_CARDS = [
 ];
 
 export default function PromoCarousel({ compact = false }) {
+  const popup = usePopup();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [dismissed, setDismissed] = useState(() => {
@@ -39,8 +42,11 @@ export default function PromoCarousel({ compact = false }) {
     }
   });
 
+  const suppressedByPriority =
+    !compact && popup ? !popup.canShowLevel(POPUP_LEVELS.PROMOTIONAL, "system") : false;
+
   useEffect(() => {
-    if (paused || dismissed) return;
+    if (paused || dismissed || suppressedByPriority) return;
     const reduced =
       typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -50,9 +56,9 @@ export default function PromoCarousel({ compact = false }) {
       setIndex((i) => (i + 1) % PROMO_CARDS.length);
     }, 6500);
     return () => clearInterval(id);
-  }, [paused, dismissed]);
+  }, [paused, dismissed, suppressedByPriority]);
 
-  if (dismissed) return null;
+  if (dismissed || suppressedByPriority) return null;
 
   const card = PROMO_CARDS[index];
 

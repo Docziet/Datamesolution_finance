@@ -34,11 +34,14 @@ import StatCard from "../components/StatCard.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import PeriodPicker from "../components/PeriodPicker.jsx";
 import SegmentedTabs from "../components/SegmentedTabs.jsx";
-import Select from "../components/Select.jsx";
+import InlineSelectorBar from "../components/InlineSelectorBar.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
+import InsightShareModal, { ShareCardButton } from "../components/InsightShareModal.jsx";
+import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
+import { exportReportToPdf, exportRowsToExcel } from "../lib/exportUtils.js";
 
 const TITLES = {
   week: "Weekly Financial Report",
@@ -140,6 +143,7 @@ export default function Reports() {
     Object.fromEntries(REPORT_SECTION_DEFS.map((s) => [s.id, true]))
   );
   const [customizeOpen, setCustomizeOpen] = useState(true);
+  const [shareCard, setShareCard] = useState(null);
 
   const periodOptions = useMemo(() => {
     const dates = [
@@ -235,6 +239,82 @@ export default function Reports() {
     toast.success(`Exported ${report.scopeLabel} report (${report.period.label}) to CSV`);
   }
 
+  function buildStatementRows() {
+    const summaryRows = [
+      ["Income / Revenue", `${report.operating.txCount} entries`, mf(report.operating.incomeMinor)],
+      ["Ordinary Expenses", "Transfers & loan principal excluded", mf(report.operating.expenseMinor)],
+      ["Net Operating", "Income minus ordinary expenses", mf(report.operating.netOperatingMinor)],
+      ["Operating Cash Flow", "Cash in minus cash out", mf(report.operating.operatingCashFlowMinor)],
+      ["Internal Transfers", `${report.transfers.count} transfers (excluded from P&L)`, mf(report.transfers.volumeMinor)],
+      ["Total Assets", "Own cash + receivables", mf(report.position.totalAssetsMinor)],
+      ["Total Liabilities", "Borrowed principal owed", mf(report.position.totalLiabilitiesMinor)],
+      ["Owned Net Worth", "Assets minus liabilities", mf(report.position.netWorthMinor)],
+      ["Third-Party Funds Held", "Excluded from owned assets & net worth", mf(report.position.thirdPartyCashHeldMinor)],
+    ];
+    const accountRows = (report.accounts || []).map((acc) => {
+      const f = (m) => fmtMinor(m || 0, acc.currency || report.currency);
+      return [
+        acc.name,
+        acc.kind,
+        acc.currency,
+        f(acc.inflowMinor),
+        f(acc.outflowMinor),
+        f(acc.netOperatingMinor),
+        f(acc.cashMinor),
+        f(acc.receivableMinor),
+        f(acc.liabilityMinor),
+        f(acc.thirdPartyHeldMinor),
+      ];
+    });
+    return { summaryRows, accountRows };
+  }
+
+  function exportReportExcel() {
+    const { summaryRows, accountRows } = buildStatementRows();
+    const slugScope = activeScope.replace(/[^a-z0-9_-]+/gi, "-");
+    exportRowsToExcel({
+      filename: `datamesolution-report-${slugScope}-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      sheetName: report.scopeLabel.slice(0, 31),
+      summaryRows: [
+        ["Datamesolution Finance Statement", report.scopeLabel, report.period.label],
+        ["Currency", report.currency, new Date().toLocaleDateString()],
+        ...summaryRows,
+      ],
+      headers: ["Account", "Kind", "Currency", "Inflow", "Outflow", "Net Operating", "Own Cash", "Receivables", "Liabilities", "Third-Party Held"],
+      rows: accountRows,
+    });
+    toast.success(`Exported ${report.scopeLabel} report to Excel`);
+  }
+
+  async function exportReportPdf() {
+    const { accountRows } = buildStatementRows();
+    const slugScope = activeScope.replace(/[^a-z0-9_-]+/gi, "-");
+    await exportReportToPdf({
+      filename: `datamesolution-report-${slugScope}-${new Date().toISOString().slice(0, 10)}.pdf`,
+      title: TITLES[view],
+      subtitle: `${report.scopeLabel} · ${report.period.label} (${report.currency})`,
+      summaryPairs: [
+        ["Income / Revenue", mf(report.operating.incomeMinor)],
+        ["Ordinary Expenses", mf(report.operating.expenseMinor)],
+        ["Net Operating", mf(report.operating.netOperatingMinor)],
+        ["Owned Net Worth", mf(report.position.netWorthMinor)],
+        ["Receivables", mf(report.position.totalReceivablesMinor)],
+        ["Third-Party Held", mf(report.position.thirdPartyCashHeldMinor)],
+      ],
+      headers: ["Account", "Kind", "Curr.", "Inflow", "Outflow", "Net", "Own Cash", "Receiv.", "Liab.", "Held"],
+      rows: accountRows,
+    });
+    toast.success(`Exported ${report.scopeLabel} report to PDF`);
+  }
+
+  const reportActions = [
+    { id: "customize", label: customizeOpen ? "Hide filters" : "Customize", shortLabel: customizeOpen ? "Filters" : "Filter", icon: "sliders", onClick: () => setCustomizeOpen((v) => !v), variant: customizeOpen ? "primary" : "ghost" },
+    { id: "pdf", label: "Export PDF", shortLabel: "PDF", icon: "download", onClick: exportReportPdf, variant: "ghost" },
+    { id: "excel", label: "Export Excel", shortLabel: "Excel", icon: "download", onClick: exportReportExcel, variant: "ghost" },
+    { id: "csv", label: "Export CSV", shortLabel: "CSV", icon: "download", onClick: exportReport, variant: "ghost" },
+    { id: "print", label: "Print", shortLabel: "Print", icon: "print", onClick: () => window.print(), variant: "ghost" },
+  ];
+
   const workspaceName = (ws) => {
     if (ws === "personal") return "Personal Account";
     return businesses.find((b) => b.id === ws)?.name || ws;
@@ -246,34 +326,37 @@ export default function Reports() {
         <div>
           <p className="eyebrow">Consolidated &amp; Scoped Financial Statements</p>
           <h1>{TITLES[view]}</h1>
+          <InlineSelectorBar
+            items={[
+              {
+                id: "scope",
+                icon: "wallet",
+                value: activeScope,
+                ariaLabel: "Report account scope",
+                options: [
+                  ...REPORT_SCOPES.slice(0, 3).map((s) => ({ value: s.id, label: s.label })),
+                  ...businesses.map((b) => ({
+                    value: `business:${b.id}`,
+                    label: `${b.name} (${b.currency})`,
+                  })),
+                  ...REPORT_SCOPES.slice(3).map((s) => ({ value: s.id, label: s.label })),
+                ],
+                onChange: setScope,
+              },
+            ]}
+          />
         </div>
         <div className="report-header-actions no-print">
-          <Select
-            value={activeScope}
-            onChange={(e) => setScope(e.target.value)}
-            aria-label="Report account scope"
-          >
-            {REPORT_SCOPES.slice(0, 3).map((s) => (
-              <option key={s.id} value={s.id}>{s.label}</option>
-            ))}
-            {businesses.map((b) => (
-              <option key={b.id} value={`business:${b.id}`}>
-                Business: {b.name} ({b.currency})
-              </option>
-            ))}
-            {REPORT_SCOPES.slice(3).map((s) => (
-              <option key={s.id} value={s.id}>{s.label}</option>
-            ))}
-          </Select>
           <SegmentedTabs
             label="Report cadence"
             value={view}
             onChange={setView}
+            maxMobileVisible={3}
             options={[
-              ["week", "Weekly"],
-              ["month", "Monthly"],
-              ["year", "Yearly"],
-              ["range", "Custom / Presets"],
+              ["week", "Weekly", "Week"],
+              ["month", "Monthly", "Month"],
+              ["year", "Yearly", "Year"],
+              ["range", "Custom / Presets", "Custom"],
             ]}
           />
         </div>
@@ -281,37 +364,23 @@ export default function Reports() {
 
       {/* Period navigation & exports */}
       {view !== "range" ? (
-        <div className="week-nav no-print" style={{ marginBottom: 16 }}>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => shift(-1)}>← Previous</button>
-          <span className="week-nav__label">{period.label}</span>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => shift(1)}>Next →</button>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => setCustomizeOpen((v) => !v)}>
-            {customizeOpen ? "Hide filters" : "Customize report"}
-          </button>
-          <button type="button" className="btn btn--ghost btn--small" onClick={exportReport}>
-            <Icon name="download" size={14} /> Export CSV
-          </button>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => window.print()}>
-            Print / PDF
-          </button>
+        <div className="week-nav week-nav--bar no-print" style={{ marginBottom: 16 }}>
+          <div className="week-nav__pager">
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => shift(-1)}>← Previous</button>
+            <span className="week-nav__label">{period.label}</span>
+            <button type="button" className="btn btn--ghost btn--small" onClick={() => shift(1)}>Next →</button>
+          </div>
+          <ResponsiveActionBar actions={reportActions} align="right" className="week-nav__actions" />
         </div>
       ) : (
         <div className="panel period-panel no-print" style={{ marginBottom: 16 }}>
           <PeriodPicker value={range} onChange={setRange} presets={periodOptions} />
-          <div className="week-nav">
+          <div className="week-nav week-nav--bar">
             <span className="week-nav__label">
               {period.label}
               {!period.isAllTime ? ` · ${period.days} day${period.days === 1 ? "" : "s"}` : ""}
             </span>
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => setCustomizeOpen((v) => !v)}>
-              {customizeOpen ? "Hide filters" : "Customize report"}
-            </button>
-            <button type="button" className="btn btn--ghost btn--small" onClick={exportReport}>
-              <Icon name="download" size={14} /> Export CSV
-            </button>
-            <button type="button" className="btn btn--ghost btn--small" onClick={() => window.print()}>
-              Print / PDF
-            </button>
+            <ResponsiveActionBar actions={reportActions} align="right" className="week-nav__actions" />
           </div>
         </div>
       )}
@@ -380,7 +449,28 @@ export default function Reports() {
       {sections.summary && (
         <>
           <section className="panel narrative" style={{ marginBottom: 20 }}>
-            <h2>Executive Summary</h2>
+            <div className="panel__head" style={{ marginBottom: 10 }}>
+              <h2 style={{ margin: 0 }}>Executive Summary</h2>
+              <ShareCardButton
+                ariaLabel="Share executive summary card"
+                onClick={() =>
+                  setShareCard({
+                    eyebrow: "Executive Summary",
+                    title: TITLES[view],
+                    subtitle: `${report.scopeLabel} · ${report.period.label}`,
+                    workspaceName: report.scopeLabel,
+                    periodLabel: report.period.label,
+                    metrics: [
+                      { label: activeScope.startsWith("business") ? "Sales Revenue" : "Operating Income", value: mf(report.operating.incomeMinor), tone: "pos" },
+                      { label: "Ordinary Expenses", value: mf(report.operating.expenseMinor), tone: "neg" },
+                      { label: "Net Operating", value: mf(report.operating.netOperatingMinor), tone: report.operating.netOperatingMinor >= 0 ? "pos" : "neg" },
+                      { label: "Operating Cash Flow", value: mf(report.operating.operatingCashFlowMinor) },
+                    ],
+                    bullets: [narrateReport(report, mf)],
+                  })
+                }
+              />
+            </div>
             <p>{narrateReport(report, mf)}</p>
             <p className="muted">
               Calculated deterministically from personal, business, transfer, loan, reimbursement, and custodial ledgers — available offline.
@@ -434,6 +524,34 @@ export default function Reports() {
                 Owned cash + receivables minus liabilities. Earmarked savings remain inside owned cash (no double-counting).
               </p>
             </div>
+            <ShareCardButton
+              ariaLabel="Share balance sheet and net worth card"
+              onClick={() =>
+                setShareCard({
+                  eyebrow: "Balance Sheet",
+                  title: "Assets, Liabilities & Net Worth",
+                  subtitle: report.scopeLabel,
+                  workspaceName: report.scopeLabel,
+                  periodLabel: report.period.label,
+                  metrics: [
+                    { label: "Owned Available Cash", value: mf(report.position.totalOwnCashMinor) },
+                    { label: "Total Receivables", value: mf(report.position.totalReceivablesMinor) },
+                    { label: "Total Liabilities", value: mf(report.position.totalLiabilitiesMinor), tone: report.position.totalLiabilitiesMinor > 0 ? "neg" : "default" },
+                    { label: "Owned Net Worth", value: mf(report.position.netWorthMinor), tone: report.position.netWorthMinor >= 0 ? "pos" : "neg" },
+                  ],
+                  bullets:
+                    report.position.thirdPartyCashHeldMinor > 0
+                      ? [
+                          {
+                            title: "Third-Party Custodial Funds Excluded",
+                            detail: `Held for others: ${mf(report.position.thirdPartyCashHeldMinor)} · Physical cash on hand: ${mf(report.position.totalPhysicalCashMinor)}`,
+                            tone: "info",
+                          },
+                        ]
+                      : [],
+                })
+              }
+            />
           </div>
 
           <div className="report-position-grid">
@@ -492,9 +610,41 @@ export default function Reports() {
           <section className="panel" aria-label="Receivables breakdown">
             <div className="panel__head" style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>Receivables &amp; Money Owed to You</h2>
-              <Link to={businesses[0] ? `/business?ws=${businesses[0].id}&tab=credit` : "/transactions?tab=obligations"} className="link-small">
-                Open Receivables
-              </Link>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Link to={businesses[0] ? `/business?ws=${businesses[0].id}&tab=credit` : "/transactions?tab=obligations"} className="link-small">
+                  Open Receivables
+                </Link>
+                <ShareCardButton
+                  compact
+                  ariaLabel="Share receivables breakdown card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Receivables",
+                      title: "Receivables & Money Owed to You",
+                      workspaceName: report.scopeLabel,
+                      periodLabel: report.period.label,
+                      metrics: [
+                        { label: "Total Receivables", value: mf(report.position.totalReceivablesMinor), tone: "pos" },
+                        { label: "Customer Overdue", value: mf(report.position.customerOverdueMinor), tone: report.position.customerOverdueMinor > 0 ? "neg" : "pos" },
+                      ],
+                      bullets: [
+                        { title: "Customer credit sales due", detail: mf(report.position.customerCreditReceivableMinor) },
+                        { title: "Customer cash loans due", detail: mf(report.position.customerLoanReceivableMinor) },
+                        {
+                          title: "Personal lending owed to you",
+                          detail: `${mf(report.position.personalLendingReceivableMinor)}${report.position.personalLendingOverdueMinor > 0 ? ` (${mf(report.position.personalLendingOverdueMinor)} overdue)` : ""}`,
+                          tone: report.position.personalLendingOverdueMinor > 0 ? "warn" : "info",
+                        },
+                        {
+                          title: "Pending project reimbursements",
+                          detail: `${mf(report.position.reimbursementsReceivableMinor)}${report.position.reimbursementsOverdueMinor > 0 ? ` (${mf(report.position.reimbursementsOverdueMinor)} overdue)` : ""}`,
+                          tone: report.position.reimbursementsOverdueMinor > 0 ? "warn" : "info",
+                        },
+                      ],
+                    })
+                  }
+                />
+              </div>
             </div>
             <ul className="highlights">
               <li>
@@ -535,7 +685,31 @@ export default function Reports() {
           <section className="panel" aria-label="Borrowing and non-operating principal movements">
             <div className="panel__head" style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>Loans, Borrowing &amp; Principal Flows ({report.period.label})</h2>
-              <Link to="/transactions?tab=obligations" className="link-small">Borrowing &amp; Lending</Link>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Link to="/owed" className="link-small">My Money Owed</Link>
+                <ShareCardButton
+                  compact
+                  ariaLabel="Share loans and principal flows card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Principal Flows",
+                      title: "Loans, Borrowing & Principal Flows",
+                      workspaceName: report.scopeLabel,
+                      periodLabel: report.period.label,
+                      metrics: [
+                        { label: "Borrowed in Period", value: mf(report.movements.borrowedInPeriodMinor) },
+                        { label: "Borrowed Repaid", value: mf(report.movements.borrowedRepaidInPeriodMinor), tone: "pos" },
+                        { label: "Borrowing Balance Owed", value: mf(report.position.borrowedLiabilityMinor), tone: report.position.borrowedLiabilityMinor > 0 ? "neg" : "pos" },
+                        { label: "Lent Out in Period", value: mf(report.movements.lentOutInPeriodMinor) },
+                      ],
+                      bullets: [
+                        { title: "Lending principal repaid in period", detail: mf(report.movements.lentRepaidInPeriodMinor) },
+                        { title: "Reimbursable outlays / reimbursed", detail: `${mf(report.movements.projectPaidInPeriodMinor)} out · ${mf(report.movements.reimbursedInPeriodMinor)} back` },
+                      ],
+                    })
+                  }
+                />
+              </div>
             </div>
             <ul className="highlights">
               <li>
@@ -547,7 +721,7 @@ export default function Reports() {
                 <b>{mf(report.movements.borrowedRepaidInPeriodMinor)}</b>
               </li>
               <li>
-                <span>Personal borrowing balance owed</span>
+                <span>Total borrowing balance owed (Personal + Business)</span>
                 <b className={report.position.borrowedLiabilityMinor > 0 ? "text-neg" : ""}>
                   {mf(report.position.borrowedLiabilityMinor)}
                 </b>
@@ -612,7 +786,34 @@ export default function Reports() {
         <>
           <div className="two-col two-col--even">
             <section className="panel">
-              <h2>Top spending categories</h2>
+              <div className="panel__head" style={{ marginBottom: 12 }}>
+                <h2 style={{ margin: 0 }}>Top spending categories</h2>
+                {report.topCategories.length > 0 && (
+                  <ShareCardButton
+                    ariaLabel="Share top spending categories card"
+                    onClick={() => {
+                      const totalExp = report.topCategories.reduce((s, c) => s + (Number(c.total) || 0), 0) || 1;
+                      setShareCard({
+                        eyebrow: "Category Ranking",
+                        title: "Top Spending Categories",
+                        subtitle: report.scopeLabel,
+                        workspaceName: report.scopeLabel,
+                        periodLabel: report.period.label,
+                        metrics: [
+                          { label: "Total Expenses", value: mf(report.operating.expenseMinor), tone: "neg" },
+                          { label: "Categories", value: String(report.topCategories.length) },
+                        ],
+                        bars: report.topCategories.slice(0, 6).map((c) => ({
+                          label: c.name,
+                          value: mf(c.totalMinor != null ? c.totalMinor : Math.round((Number(c.total) || 0) * 100)),
+                          pct: c.pct != null ? c.pct : Math.round(((Number(c.total) || 0) / totalExp) * 100),
+                          color: c.color || "#393185",
+                        })),
+                      });
+                    }}
+                  />
+                )}
+              </div>
               {report.topCategories.length === 0 ? (
                 <EmptyState icon="reports" title="No expenses in this period">
                   Spending by category will appear here.
@@ -644,9 +845,37 @@ export default function Reports() {
             <section className="panel">
               <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
                 <h2 style={{ marginBottom: 0 }}>Income vs expenses trend</h2>
-                <div className="chart-legend" aria-hidden="true">
-                  <span><i className="chart-legend__dot" style={{ background: palette.income }} />Income</span>
-                  <span><i className="chart-legend__dot" style={{ background: palette.expense }} />Expenses</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <div className="chart-legend" aria-hidden="true">
+                    <span><i className="chart-legend__dot" style={{ background: palette.income }} />Income</span>
+                    <span><i className="chart-legend__dot" style={{ background: palette.expense }} />Expenses</span>
+                  </div>
+                  {trendSeries.length > 0 && (
+                    <ShareCardButton
+                      ariaLabel="Share income vs expenses trend card"
+                      onClick={() =>
+                        setShareCard({
+                          eyebrow: "Cash Flow Trend",
+                          title: "Income vs Expenses Trend",
+                          subtitle: report.scopeLabel,
+                          workspaceName: report.scopeLabel,
+                          periodLabel: report.period.label,
+                          metrics: [
+                            { label: "Income", value: mf(report.operating.incomeMinor), tone: "pos" },
+                            { label: "Expenses", value: mf(report.operating.expenseMinor), tone: "neg" },
+                            { label: "Net Operating", value: mf(report.operating.netOperatingMinor), tone: report.operating.netOperatingMinor >= 0 ? "pos" : "neg" },
+                          ],
+                          chartMode: "bar",
+                          seriesLabels: ["Income", "Expenses"],
+                          chartSeries: trendSeries.map((b) => ({
+                            label: b.label,
+                            a: b.incomeDisplay,
+                            b: b.expenseDisplay,
+                          })),
+                        })
+                      }
+                    />
+                  )}
                 </div>
               </div>
               <div className="chart-wrap">
@@ -676,7 +905,33 @@ export default function Reports() {
 
           <div className="two-col two-col--even" style={{ marginBottom: 24 }}>
             <section className="panel">
-              <h2>Where your money went</h2>
+              <div className="panel__head" style={{ marginBottom: 12 }}>
+                <h2 style={{ margin: 0 }}>Where your money went</h2>
+                {report.categories.length > 0 && (
+                  <ShareCardButton
+                    ariaLabel="Share where your money went card"
+                    onClick={() =>
+                      setShareCard({
+                        eyebrow: "Expense Share",
+                        title: "Where Your Money Went",
+                        subtitle: report.scopeLabel,
+                        workspaceName: report.scopeLabel,
+                        periodLabel: report.period.label,
+                        metrics: [
+                          { label: "Total Spent", value: mf(report.operating.expenseMinor), tone: "neg" },
+                          { label: "Top Share", value: `${report.categories[0]?.pct ?? 0}%` },
+                        ],
+                        bars: report.categories.slice(0, 6).map((c) => ({
+                          label: c.name,
+                          value: mf(c.totalMinor),
+                          pct: c.pct,
+                          color: c.color,
+                        })),
+                      })
+                    }
+                  />
+                )}
+              </div>
               {report.categories.length === 0 ? (
                 <EmptyState icon="budgets" title="No spending to break down">
                   Add expenses to see their share by category.
@@ -723,7 +978,31 @@ export default function Reports() {
             </section>
 
             <section className="panel">
-              <h2>Highlights &amp; Biggest Expenses</h2>
+              <div className="panel__head" style={{ marginBottom: 12 }}>
+                <h2 style={{ margin: 0 }}>Highlights &amp; Biggest Expenses</h2>
+                <ShareCardButton
+                  ariaLabel="Share highlights and biggest expenses card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Report Highlights",
+                      title: "Highlights & Biggest Expenses",
+                      subtitle: report.scopeLabel,
+                      workspaceName: report.scopeLabel,
+                      periodLabel: report.period.label,
+                      metrics: [
+                        { label: "Avg Spend / Day", value: mf(report.operating.avgDailyExpenseMinor) },
+                        { label: "Surplus Rate", value: report.operating.savingsRate == null ? "—" : `${Math.round(report.operating.savingsRate * 100)}%` },
+                        { label: "Savings Allocated", value: mf(report.operating.savingsAllocatedMinor), tone: "pos" },
+                      ],
+                      bullets: report.biggestExpenses.slice(0, 5).map((e) => ({
+                        title: e.label,
+                        detail: `${mf(e.amountMinor)} · ${e.workspace} · ${new Date(e.date).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`,
+                        tone: "warn",
+                      })),
+                    })
+                  }
+                />
+              </div>
               <ul className="highlights">
                 <li><span>Average spend per day</span><b>{mf(report.operating.avgDailyExpenseMinor)}</b></li>
                 <li><span>Operating surplus rate</span><b>{report.operating.savingsRate == null ? "—" : `${Math.round(report.operating.savingsRate * 100)}%`}</b></li>
@@ -811,6 +1090,12 @@ export default function Reports() {
           )}
         </section>
       )}
+
+      <InsightShareModal
+        open={Boolean(shareCard)}
+        card={shareCard}
+        onClose={() => setShareCard(null)}
+      />
     </div>
   );
 }

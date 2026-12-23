@@ -1,14 +1,17 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useData } from "../lib/store.jsx";
 import { fmtMinor, parseMoney } from "../../../shared/money.js";
 import { effectivePersonalRepayments, personalObligationState } from "../../../shared/ledger.js";
+import { normalizeNameKey } from "../../../shared/contacts.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import Select from "./Select.jsx";
 import StatCard from "./StatCard.jsx";
 import EmptyState from "./EmptyState.jsx";
 import Icon from "./Icon.jsx";
 import { useToast } from "./Toast.jsx";
+import WhatsAppActionModal from "./WhatsAppActionModal.jsx";
 
 const CHANNELS = ["Cash", "Bank transfer", "POS", "Mobile wallet", "Other"];
 
@@ -27,6 +30,7 @@ export default function PersonalObligationsPanel() {
     personalObligations,
     personalRepayments,
     personalLedger,
+    businesses,
     addPersonalObligation,
     recordPersonalRepayment,
     reversePersonalRepayment,
@@ -39,6 +43,7 @@ export default function PersonalObligationsPanel() {
 
   // New borrowing/lending form
   const [kind, setKind] = useState("borrowed");
+  const [workspaceId, setWorkspaceId] = useState("personal");
   const [counterparty, setCounterparty] = useState("");
   const [phone, setPhone] = useState("");
   const [principal, setPrincipal] = useState("");
@@ -60,6 +65,7 @@ export default function PersonalObligationsPanel() {
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [waTarget, setWaTarget] = useState(null);
 
   const effRepayments = useMemo(
     () => effectivePersonalRepayments(personalRepayments),
@@ -114,6 +120,7 @@ export default function PersonalObligationsPanel() {
     try {
       await addPersonalObligation({
         kind,
+        workspaceId,
         counterparty,
         phone,
         principalMinor,
@@ -122,6 +129,7 @@ export default function PersonalObligationsPanel() {
         issuedDate: inputDateToISO(issuedDate),
         dueDate: inputDateToISO(dueDate),
         notes,
+        linkLedgerTransaction: workspaceId === "personal",
       });
       setCounterparty("");
       setPhone("");
@@ -250,6 +258,20 @@ export default function PersonalObligationsPanel() {
                 Money Lent (Owed to Me)
               </button>
             </div>
+
+            {businesses.length > 0 && (
+              <label>
+                Workspace
+                <Select value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)} aria-label="Debt workspace">
+                  <option value="personal">Personal Account</option>
+                  {businesses.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      Business: {b.name}
+                    </option>
+                  ))}
+                </Select>
+              </label>
+            )}
 
             <div className="tx-form__row">
               <label>
@@ -391,11 +413,23 @@ export default function PersonalObligationsPanel() {
                     <div className="ob-card__head">
                       <div>
                         <strong>
-                          {ob.kind === "borrowed" ? `Borrowed from ${ob.counterparty}` : `Lent to ${ob.counterparty}`}
+                          {ob.kind === "borrowed" ? "Borrowed from " : "Lent to "}
+                          <Link
+                            to={`/contacts/${encodeURIComponent(ob.contactId || `pob:${normalizeNameKey(ob.counterparty)}`)}`}
+                            className="link-inline"
+                          >
+                            {ob.counterparty}
+                          </Link>
                         </strong>
                         <span className="ledger-meta-line">
                           <span className={isOverdue ? "text-neg" : ""}>
                             {STATUS_LABEL[ob.status] || ob.label}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {ob.workspaceId && ob.workspaceId !== "personal"
+                              ? businesses.find((b) => b.id === ob.workspaceId)?.name || "Business"
+                              : "Personal"}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>Issued {new Date(ob.issuedDate).toLocaleDateString()}</span>
@@ -474,6 +508,13 @@ export default function PersonalObligationsPanel() {
                           }
                         >
                           Fill Full
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--small"
+                          onClick={() => setWaTarget(ob)}
+                        >
+                          WhatsApp
                         </button>
                         {ob.repaidMinor === 0 && (
                           <button
@@ -558,6 +599,21 @@ export default function PersonalObligationsPanel() {
             </form>
           </div>
         </div>
+      )}
+      {waTarget && (
+        <WhatsAppActionModal
+          contactName={waTarget.counterparty || "Contact"}
+          phone={waTarget.phone || ""}
+          senderName={user?.name || ""}
+          currency={cur}
+          receivableMinor={waTarget.kind === "lent" ? waTarget.outstandingMinor : 0}
+          payableMinor={waTarget.kind === "borrowed" ? waTarget.outstandingMinor : 0}
+          overdueMinor={waTarget.overdueMinor || 0}
+          dueDate={waTarget.dueDate || null}
+          contextTitle={waTarget.kind === "lent" ? "Personal Loan Given" : "Personal Borrowing"}
+          initialPreset={waTarget.kind === "lent" ? "repayment_reminder" : "balance_summary"}
+          onClose={() => setWaTarget(null)}
+        />
       )}
     </div>
   );

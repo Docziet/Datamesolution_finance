@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useData } from "../lib/store.jsx";
 import { goalEta } from "../lib/ai/insights.js";
 import EmptyState from "../components/EmptyState.jsx";
+import StatCard from "../components/StatCard.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 
@@ -17,6 +18,11 @@ export default function Savings() {
   const [busyGoalId, setBusyGoalId] = useState(null);
 
   if (!ready) return <PageSkeleton />;
+
+  const totalSaved = goals.reduce((s, g) => s + (Number(g.currentAmount) || 0), 0);
+  const totalTarget = goals.reduce((s, g) => s + (Number(g.targetAmount) || 0), 0);
+  const overallPct = totalTarget > 0 ? Math.min(100, Math.round((totalSaved / totalTarget) * 100)) : 0;
+  const reachedCount = goals.filter((g) => (Number(g.currentAmount) || 0) >= (Number(g.targetAmount) || 0) && g.targetAmount > 0).length;
 
   async function create(e) {
     e.preventDefault();
@@ -38,7 +44,44 @@ export default function Savings() {
 
   return (
     <div className="page">
-      <div className="page__header"><div><p className="eyebrow">Goals</p><h1>Savings</h1></div></div>
+      <div className="page__header">
+        <div>
+          <p className="eyebrow">Personal wealth goals</p>
+          <h1>Savings</h1>
+        </div>
+      </div>
+
+      <section className="stat-grid" aria-label="Savings summary">
+        <StatCard
+          label="Total Saved"
+          value={fmt(totalSaved)}
+          tone="income"
+          icon="savings"
+          hint={goals.length ? `Across ${goals.length} goal${goals.length === 1 ? "" : "s"}` : "No active goals"}
+        />
+        <StatCard
+          label="Combined Target"
+          value={fmt(totalTarget)}
+          tone="net"
+          icon="wallet"
+          hint={totalTarget > totalSaved ? `${fmt(totalTarget - totalSaved)} remaining` : "All targets funded"}
+        />
+        <StatCard
+          label="Overall Progress"
+          value={`${overallPct}%`}
+          tone="projected"
+          icon="trend"
+          hint={totalTarget > 0 ? `${fmt(totalSaved)} of ${fmt(totalTarget)}` : "Create a target to begin"}
+        />
+        <StatCard
+          label="Completed Goals"
+          value={`${reachedCount} / ${goals.length}`}
+          tone="savings"
+          icon="check"
+          hint={reachedCount === goals.length && goals.length > 0 ? "Every goal reached" : "Keep contributing steadily"}
+        />
+      </section>
+
       <div className="two-col">
         <section className="panel">
           <h2>New goal</h2>
@@ -51,7 +94,9 @@ export default function Savings() {
           </form>
         </section>
         <section className="panel">
-          <h2>Your goals</h2>
+          <div className="panel__head" style={{ marginBottom: 14 }}>
+            <h2 style={{ margin: 0 }}>Your goals ({goals.length})</h2>
+          </div>
           {goals.length === 0 ? (
             <EmptyState icon="savings" title="No goals yet">Create a goal — a laptop, an emergency fund, a trip — and track your progress toward it.</EmptyState>
           ) : (
@@ -61,11 +106,21 @@ export default function Savings() {
                 const eta = goalEta(g, transactions);
                 return (
                   <li key={g.id} className="goal-card">
-                    <div className="goal-card__header"><h3>{g.title}</h3><button className="btn btn--ghost btn--small" onClick={async () => { await deleteGoal(g.id); toast.info(`Goal “${g.title}” deleted`); }}>Delete</button></div>
+                    <div className="goal-card__header">
+                      <h3>{g.title}</h3>
+                      <button className="btn btn--ghost btn--small" onClick={async () => { await deleteGoal(g.id); toast.info(`Goal “${g.title}” deleted`); }}>Delete</button>
+                    </div>
                     <div className="goal-card__bar"><div className="goal-card__bar-fill" style={{ width: `${pct}%` }} /></div>
-                    <div className="goal-card__meta"><span>{fmt(g.currentAmount)} of {fmt(g.targetAmount)} ({pct}%)</span>{g.deadline && <span>by {new Date(g.deadline).toLocaleDateString()}</span>}</div>
-                    <p className="muted goal-card__eta">
-                      {eta.reached ? "🎉 Goal reached!" : eta.date ? `✨ At your recent pace (~${fmt(eta.monthly)}/month) you'll get there around ${eta.date.toLocaleDateString(undefined, { month: "long", year: "numeric" })}.` : "✨ Add a contribution and we'll estimate when you'll reach this goal."}
+                    <div className="goal-card__meta tabular-nums">
+                      <span><strong>{fmt(g.currentAmount)}</strong> of {fmt(g.targetAmount)} · {pct}%</span>
+                      {g.deadline && <span>Due {new Date(g.deadline).toLocaleDateString()}</span>}
+                    </div>
+                    <p className={`muted goal-card__eta ${eta.reached ? "status-text--pos" : ""}`}>
+                      {eta.reached
+                        ? "Goal reached."
+                        : eta.date
+                          ? `At your recent pace (~${fmt(eta.monthly)}/month), estimated completion is ${eta.date.toLocaleDateString(undefined, { month: "long", year: "numeric" })}.`
+                          : "Add a contribution to estimate your completion date."}
                     </p>
                     <div className="goal-card__contribute">
                       <input type="number" min="0" placeholder="Add amount" aria-label={`Contribution to ${g.title}`} value={amounts[g.id] || ""} onChange={(e) => setAmounts((p) => ({ ...p, [g.id]: e.target.value }))} />

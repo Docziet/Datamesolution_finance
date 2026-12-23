@@ -2,25 +2,45 @@
 // Table ORDER matters: parents before children. Money in business tables = INTEGER minor units (kobo).
 // Specs: "string" "text" "blob" "number" "number+" "int" "int+" "sint" "date" "flag"; "?" = optional; [..] = enum (null = optional);
 // "ref:table" / "ref?:table" = id of a record in another table that must belong to the same account.
+const TX_CLASSIFICATIONS = [
+  "operating_income",
+  "operating_expense",
+  "savings",
+  "loan_received",
+  "loan_given",
+  "owner_capital",
+  "financing_inflow",
+  "principal_repayment",
+  "interest_expense",
+  "loan_fee",
+  "receivable_collection",
+  null,
+];
+
 export const TABLES = {
+  contacts: { displayName: "string", primaryPhone: "string?", normalizedPhone: "string?", primaryEmail: "string?", normalizedEmail: "string?", address: "string?", notes: "text?", mergedIntoContactId: "ref?:contacts", optOut: "flag?" },
+  contact_methods: { contactId: "ref:contacts", kind: ["phone", "email", "whatsapp"], rawValue: "string", normalizedValue: "string", verified: "flag?", isPrimary: "flag?" },
   businesses: { name: "string", kind: "string", description: "text?", currency: "string", location: "string?", openingBalanceMinor: "sint?", fyStartMonth: "int?", phone: "string?", email: "string?", logo: "blob?", paymentDetails: "text?", reminderTemplates: "text?", accounting: ["accrual", "cash", null], archived: "flag?" },
-  categories: { name: "string", type: ["income", "expense"], color: "string", icon: "string?", businessId: "ref?:businesses", archived: "flag?" },
-  transactions: { categoryId: "string?", type: ["income", "expense", "savings"], amount: "number+", amountMinor: "int+?", note: "string?", date: "date", reversalOf: "ref?:transactions", cancelled: "flag?", cancelReason: "string?" },
+  categories: { name: "string", type: ["income", "expense"], classification: TX_CLASSIFICATIONS, isSystem: "flag?", systemKey: "string?", color: "string", icon: "string?", businessId: "ref?:businesses", archived: "flag?" },
+  transactions: { categoryId: "string?", type: ["income", "expense", "savings"], classification: TX_CLASSIFICATIONS, workspaceId: "string?", contactId: "ref?:contacts", obligationId: "string?", interestMinor: "int?", feeMinor: "int?", amount: "number+", amountMinor: "int+?", note: "string?", date: "date", reversalOf: "ref?:transactions", cancelled: "flag?", cancelReason: "string?" },
   savings_goals: { title: "string", targetAmount: "number+", targetAmountMinor: "int+?", currentAmount: "number", currentAmountMinor: "int?", deadline: "date?" },
-  budgets: { categoryId: "string", monthlyLimit: "number+", monthlyLimitMinor: "int+?" },
-  customers: { businessId: "ref:businesses", name: "string", phone: "string?", email: "string?", address: "string?", reference: "string?", notes: "text?", optOut: "flag?" },
+  budgets: { categoryId: "string", workspaceId: "string?", monthlyLimit: "number+", monthlyLimitMinor: "int+?" },
+  budget_periods: { workspaceId: "string", monthKey: "string", status: ["completed", "opted_out"], completedAt: "date", note: "text?" },
+  customers: { businessId: "ref:businesses", contactId: "ref?:contacts", name: "string", phone: "string?", email: "string?", address: "string?", reference: "string?", notes: "text?", optOut: "flag?" },
   channels: { businessId: "ref:businesses", name: "string" },
   sales: { businessId: "ref:businesses", title: "string", quantity: "number+", unitPriceMinor: "int+", totalMinor: "int+", costMinor: "int?", date: "date", customerId: "ref?:customers", channel: "string?", reference: "string?", notes: "text?", categoryId: "ref?:categories", cancelled: "flag?" },
-  obligations: { businessId: "ref:businesses", customerId: "ref:customers", kind: ["credit_sale", "cash_loan"], saleId: "ref?:sales", principalMinor: "int+", interestRate: "number?", interestMethod: ["none", "flat", null], issuedDate: "date", dueDate: "date", frequency: ["one_time", "weekly", "monthly", "custom", null], installments: "int?", remindersEnabled: "flag?", reminderDays: "string?", notes: "text?", cancelledAt: "date?", cancelReason: "string?" },
-  payments: { businessId: "ref:businesses", kind: ["sale", "repayment"], saleId: "ref?:sales", obligationId: "ref?:obligations", amountMinor: "int+", date: "date", channel: "string?", reference: "string", reversalOf: "ref?:payments", note: "string?" },
+  obligations: { businessId: "ref:businesses", customerId: "ref:customers", contactId: "ref?:contacts", kind: ["credit_sale", "cash_loan"], saleId: "ref?:sales", principalMinor: "int+", interestRate: "number?", interestMethod: ["none", "flat", null], issuedDate: "date", dueDate: "date", frequency: ["one_time", "weekly", "monthly", "custom", null], installments: "int?", remindersEnabled: "flag?", reminderDays: "string?", notes: "text?", cancelledAt: "date?", cancelReason: "string?" },
+  payments: { businessId: "ref:businesses", kind: ["sale", "repayment"], saleId: "ref?:sales", obligationId: "ref?:obligations", amountMinor: "int+", principalMinor: "int?", interestMinor: "int?", feeMinor: "int?", allocationGroupId: "string?", date: "date", channel: "string?", reference: "string", reversalOf: "ref?:payments", note: "string?" },
   biz_expenses: { businessId: "ref:businesses", title: "string", amountMinor: "int+", categoryId: "ref?:categories", date: "date", channel: "string?", supplier: "string?", description: "text?", recurring: ["none", "weekly", "monthly", "yearly", null], recurringOf: "string?", receipt: "blob?" },
   transfers: { fromWorkspace: "string", toWorkspace: "string", amountMinor: "int+", date: "date", note: "string?" },
-  personal_obligations: { kind: ["borrowed", "lent"], counterparty: "string", phone: "string?", email: "string?", principalMinor: "int+", interestRate: "number?", interestMethod: ["none", "flat", null], feeMinor: "int?", issuedDate: "date", dueDate: "date", notes: "text?", cancelledAt: "date?", cancelReason: "string?" },
-  personal_repayments: { obligationId: "ref:personal_obligations", amountMinor: "int+", date: "date", channel: "string?", reference: "string", reversalOf: "ref?:personal_repayments", note: "string?" },
+  personal_obligations: { contactId: "ref?:contacts", workspaceId: "string?", kind: ["borrowed", "lent"], counterparty: "string", phone: "string?", email: "string?", principalMinor: "int+", interestRate: "number?", interestMethod: ["none", "flat", null], feeMinor: "int?", issuedDate: "date", dueDate: "date", remindersEnabled: "flag?", optOut: "flag?", notes: "text?", cancelledAt: "date?", cancelReason: "string?" },
+  personal_repayments: { obligationId: "ref:personal_obligations", amountMinor: "int+", principalMinor: "int?", interestMinor: "int?", feeMinor: "int?", allocationGroupId: "string?", date: "date", channel: "string?", reference: "string", reversalOf: "ref?:personal_repayments", note: "string?" },
+  obligation_allocations: { allocationGroupId: "string", contactId: "ref?:contacts", paymentId: "ref?:payments", personalRepaymentId: "ref?:personal_repayments", obligationType: ["business", "personal"], obligationId: "string", workspaceId: "string", amountMinor: "int+", principalMinor: "int", interestMinor: "int?", feeMinor: "int?", strategy: ["fifo", "manual"], date: "date", reversalOf: "ref?:obligation_allocations", note: "string?" },
   external_projects: { name: "string", sponsor: "string", kind: ["reimbursable_project", "third_party_fund"], currency: "string", status: ["active", "settled", "cancelled", null], notes: "text?" },
   project_entries: { projectId: "ref:external_projects", entryKind: ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed"], description: "string", amountMinor: "int+", expectedReimbursementMinor: "int?", date: "date", dueDate: "date?", sourceWorkspace: "string?", channel: "string?", reference: "string", status: ["pending_reimbursement", "partially_reimbursed", "fully_reimbursed", "not_reimbursable", "cancelled", null], attachment: "blob?", reversalOf: "ref?:project_entries", notes: "text?" },
   notifications: { kind: "string", title: "string", body: "text?", businessId: "string?", refId: "string?", read: "flag?", createdAt: "date" },
-  reminder_log: { businessId: "ref:businesses", obligationId: "ref:obligations", customerId: "ref?:customers", kind: "string", channel: ["in_app", "whatsapp", "email", "manual"], message: "text", sentAt: "date" },
+  reminder_log: { businessId: "ref?:businesses", obligationId: "string", customerId: "ref?:customers", contactId: "ref?:contacts", obligationType: ["business", "personal", "unified", null], kind: "string", channel: ["in_app", "whatsapp", "email", "manual", "sms", "copy"], message: "text", sentAt: "date" },
+  debt_audit_logs: { action: "string", contactId: "ref?:contacts", workspaceId: "string?", entityType: "string", entityId: "string", beforeJson: "text?", afterJson: "text?", summary: "text", createdAt: "date" },
   ai_conversations: { workspaceId: "string", title: "string", lastMessageAt: "date", createdAt: "date" },
   ai_messages: { conversationId: "ref:ai_conversations", role: ["user", "assistant"], content: "text", provider: "string?", model: "string?", createdAt: "date" },
 };
@@ -57,6 +77,14 @@ export function validateSyncInvariants(table, rec) {
   }
   if (table === "transfers" && rec.fromWorkspace && rec.toWorkspace && rec.fromWorkspace === rec.toWorkspace) {
     return "Source and destination workspaces must be different.";
+  }
+  if ((table === "payments" || table === "personal_repayments" || table === "obligation_allocations") && rec.amountMinor != null) {
+    const p = rec.principalMinor ?? 0;
+    const i = rec.interestMinor ?? 0;
+    const f = rec.feeMinor ?? 0;
+    if (p < 0 || i < 0 || f < 0 || p + i + f > rec.amountMinor) {
+      return "Repayment principal, interest, and fees cannot exceed total payment amount.";
+    }
   }
   return null;
 }
@@ -98,9 +126,16 @@ export function normalize(table, rec) {
   if (table === "transactions") {
     if (out.amountMinor == null && Number.isFinite(out.amount)) out.amountMinor = Math.round(out.amount * 100);
     if (out.amountMinor != null) out.amount = out.amountMinor / 100;
+    if (!out.workspaceId) out.workspaceId = "personal";
+  } else if (table === "personal_obligations") {
+    if (!out.workspaceId) out.workspaceId = "personal";
+    if (out.remindersEnabled == null) out.remindersEnabled = 1;
   } else if (table === "budgets") {
     if (out.monthlyLimitMinor == null && Number.isFinite(out.monthlyLimit)) out.monthlyLimitMinor = Math.round(out.monthlyLimit * 100);
     if (out.monthlyLimitMinor != null) out.monthlyLimit = out.monthlyLimitMinor / 100;
+    if (!out.workspaceId) out.workspaceId = "personal";
+  } else if (table === "budget_periods") {
+    if (!out.workspaceId) out.workspaceId = "personal";
   } else if (table === "savings_goals") {
     if (out.targetAmountMinor == null && Number.isFinite(out.targetAmount)) out.targetAmountMinor = Math.round(out.targetAmount * 100);
     if (out.currentAmountMinor == null && Number.isFinite(out.currentAmount)) out.currentAmountMinor = Math.round(out.currentAmount * 100);

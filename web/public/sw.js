@@ -3,8 +3,8 @@
  * - Same-origin static assets (hashed JS/CSS/icons): stale-while-revalidate.
  * - Google Fonts: cache-first (the UI falls back to system fonts if never cached).
  * - API calls (cross-origin) are never cached: the app reads/writes IndexedDB and syncs in the background. */
-const VERSION = "dmfinance-v4"; // bumped so browsers drop any stale pre-Cloud-SQL bundle cache
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/favicon.svg", "/brand/datame-logo.svg"];
+const VERSION = "dmfinance-v5"; // bumped for updated original logo PWA icons & refreshed design system
+const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png", "/favicon.svg", "/brand/datame-logo.svg"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

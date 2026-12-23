@@ -1,22 +1,26 @@
 import { Router } from "express";
 import { GoogleGenAI } from "@google/genai";
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, count, eq, gte, sql } from "drizzle-orm";
 import { db } from "../db/index.ts";
-import { aiUsageLogs, subscriptions } from "../db/schema.ts";
+import { aiUsageLogs, knowledgeChunks, subscriptions, users } from "../db/schema.ts";
 import { SUBSCRIPTION_PLANS } from "../lib/billing.ts";
+import { buildDualSourceRagContext, ensureAppKnowledgeIndexed } from "../lib/rag.ts";
 import { requireAuth, type AuthRequest } from "../middleware/auth.ts";
 
 const router = Router();
 router.use(requireAuth);
 
 const SYSTEM = `You are the Datamesolution Finance AI assistant for individuals and businesses in Nigeria.
-You receive a compact JSON financial summary (from deterministic calculations — personal or business workspace) and conversation turns.
+You receive:
+(A) Authorised live financial data queried directly from PostgreSQL for this exact user account (exact numbers — never invent figures).
+(B) Relevant non-secret application & technical documentation retrieved from the Datamesolution knowledge base (pgvector / keyword fallback).
 Rules:
-1. Use ONLY the numbers provided in the JSON summary; never invent balances, profits, or transactions.
-2. Keep responses concise (under 180 words) with 1-3 concrete, practical actions.
-3. Use the user's currency (default ₦ / NGN) and be encouraging, clear, and practical.
-4. Distinguish income and sales revenue from cash collected, loan/credit repayments, reimbursements received (which settle receivables), and third-party funds temporarily held on behalf of others.
-5. Do not recommend specific investment products or give legal/tax advice. If data is missing, state what to record next.`;
+1. Use ONLY the numbers provided in the authorised live data / active view context; never invent balances, profits, or transactions.
+2. When answering technical or "how does this work" questions, cite the documentation provided and never reveal secrets, credentials, or internal tokens.
+3. Keep responses concise (under 200 words) with 1-3 concrete, practical actions.
+4. Use the user's currency (default ₦ / NGN) and be encouraging, clear, and practical.
+5. Strictly distinguish earned income and sales revenue from Loan Received (creates liability, NOT income), Owner Capital Contributions (equity inflow, NOT revenue), Loan Given (creates receivable, NOT expense), Principal Repayments (reduce liability, NOT expense), Interest/Fee charges (financing P&L expense), Receivable Collections, and third-party funds held on behalf of others.
+6. If data is missing or a requested figure isn't present, say so clearly and explain what to record next.`;
 
 const hits = new Map<number, number[]>();
 function rateLimited(userId: number) {
@@ -124,29 +128,19 @@ async function callGemini(prompt: string, history: HistoryTurn[] = []): Promise<
   const ai = getGeminiClient();
   if (!ai) throw new Error("GEMINI_API_KEY not configured");
 
-  const model = process.env.GEMINI_MODEL || "gemini-4-hydrogen";
-  let reply = "";
-  if (history.length > 0) {
-    const formattedHistory = history.map((h) => ({
-      role: h.role === "assistant" ? ("model" as const) : ("user" as const),
-      parts: [{ text: h.text }],
-    }));
-    const chat = ai.chats.create({
-      model,
-      config: { systemInstruction: SYSTEM },
-      history: formattedHistory,
-    });
-    const response = await chat.sendMessage({ message: prompt });
-    reply = (response.text ?? "").trim();
-  } else {
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: { systemInstruction: SYSTEM },
-    });
-    reply = (response.text ?? "").trim();
-  }
+  const model = process.env.GEMINI_MODEL || "gemini-helium";
+  const conversationText = history.length > 0
+    ? `Recent conversation:\n${history.map((h) => `${h.role === "assistant" ? "Assistant" : "User"}: ${h.text}`).join("\n")}\n\n`
+    : "";
 
+  const interaction = await ai.interactions.create({
+    model,
+    system_instruction: SYSTEM,
+    input: `${conversationText}${prompt}`,
+    store: false,
+  });
+
+  const reply = String(interaction.output_text || "").trim();
   if (!reply) throw new Error("Empty Gemini response");
   return { reply, model };
 }
@@ -246,15 +240,43 @@ router.get("/usage", async (req: AuthRequest, res) => {
   }
 });
 
+router.get("/rag-status", async (_req, res) => {
+  try {
+    const rows = await db
+      .select({
+        total: count(),
+        vectorized: sql<number>`COUNT(*) FILTER (WHERE ${knowledgeChunks.embedding} IS NOT NULL)`,
+      })
+      .from(knowledgeChunks)
+      .where(eq(knowledgeChunks.scope, "app_docs"));
+
+    return res.json({
+      scope: "app_docs",
+      totalChunks: Number(rows[0]?.total || 0),
+      vectorizedChunks: Number(rows[0]?.vectorized || 0),
+      embeddingModel: "gemini-embedding-2",
+      liveSource: "postgresql_sql_user_scoped",
+      pgvectorEnabled: true,
+    });
+  } catch (err) {
+    console.error("[ai/rag-status]", err);
+    return res.status(500).json({ error: "Could not load RAG status" });
+  }
+});
+
+router.post("/rag-reindex", async (_req, res) => {
+  try {
+    const result = await ensureAppKnowledgeIndexed(true);
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error("[ai/rag-reindex]", err);
+    return res.status(500).json({ error: "Failed to reindex knowledge docs" });
+  }
+});
+
 router.post("/chat", async (req: AuthRequest, res) => {
   const configuredGemini = Boolean(process.env.GEMINI_API_KEY);
   const configuredAnthropic = Boolean(process.env.ANTHROPIC_API_KEY);
-  if (!configuredGemini && !configuredAnthropic) {
-    return res.status(503).json({
-      error: "Online AI coach is not configured yet. Add GEMINI_API_KEY or ANTHROPIC_API_KEY in Settings > Secrets.",
-    });
-  }
-
   const { message, context, workspaceId, history: rawHistory } = req.body || {};
   if (typeof message !== "string" || !message.trim() || message.length > 1000) {
     return res.status(400).json({ error: "message is required (max 1000 characters)" });
@@ -263,6 +285,33 @@ router.post("/chat", async (req: AuthRequest, res) => {
   if (ctx.length > 24_000) return res.status(413).json({ error: "context too large" });
   if (rateLimited(req.userId!)) {
     return res.status(429).json({ error: "Slow down — try again in a minute" });
+  }
+
+  // Always retrieve fresh dual-source RAG context (live SQL user data + pgvector app_docs)
+  let rag: Awaited<ReturnType<typeof buildDualSourceRagContext>> | null = null;
+  try {
+    const userRows = await db.select({ currency: users.currency }).from(users).where(eq(users.id, req.userId!)).limit(1);
+    const userCurrency = userRows[0]?.currency || "NGN";
+    rag = await buildDualSourceRagContext({
+      userId: req.userId!,
+      question: message.trim(),
+      currency: userCurrency,
+      clientSummaryJson: ctx,
+    });
+  } catch (ragErr) {
+    console.warn("[ai] dual-source RAG warning:", ragErr);
+  }
+
+  if (!configuredGemini && !configuredAnthropic) {
+    return res.json({
+      reply: null,
+      provider: "on-device",
+      fallback: true,
+      sources: rag?.sources || [],
+      retrievalMode: rag?.intent || "live_financial",
+      vectorMethod: rag?.vectorMethod || "none",
+      notice: "Cloud AI API key is not configured — answered using on-device AI with live financial context.",
+    });
   }
 
   try {
@@ -282,7 +331,7 @@ router.post("/chat", async (req: AuthRequest, res) => {
   }
 
   const history = sanitizeHistory(rawHistory);
-  const prompt = `Financial summary (JSON):\n${ctx}\n\nQuestion: ${message}`;
+  const prompt = `${rag?.contextBlock || `Financial summary (JSON):\n${ctx}`}\n\nQuestion: ${message}`;
   const ws = typeof workspaceId === "string" && workspaceId.trim() ? workspaceId.trim() : "personal";
 
   let result: { reply: string; model: string; provider: "gemini" | "anthropic" } | null = null;
@@ -346,6 +395,9 @@ router.post("/chat", async (req: AuthRequest, res) => {
     reply: result.reply,
     provider: result.provider,
     model: result.model,
+    sources: rag?.sources || [],
+    retrievalMode: rag?.intent || "hybrid",
+    vectorMethod: rag?.vectorMethod || "none",
   });
 });
 

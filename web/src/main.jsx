@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 // Brand fonts are bundled (not loaded from a CDN) so they also work offline.
 import "@fontsource-variable/inter";
 import "@fontsource-variable/plus-jakarta-sans";
+import "@fontsource-variable/dm-sans";
 import "./index.css";
 import App from "./App.jsx";
 

@@ -102,4 +102,25 @@ const serTotalExp = Math.round(reportSeries(mixedTxs, pMonth, "day").reduce((s, 
 assert.equal(serTotalExp, 5010);
 pass("periodReport uses minor units and excludes reversed/cancelled entries");
 
+import { buildAiContext } from "../src/lib/ai/assistant.js";
+
+const mockDebt = {
+  currency: "NGN",
+  totalOwedToMeMinor: 6500000,
+  totalIOweMinor: 1500000,
+  netDebtPositionMinor: 5000000,
+  overdueOwedToMeMinor: 4000000,
+  overdueIOweMinor: 0,
+  byWorkspace: [{ workspaceName: "Main Shop", receivableMinor: 6500000, payableMinor: 0 }],
+  contacts: [
+    { displayName: "Adeyemi Stores", receivableMinor: 6500000, overdueReceivableMinor: 4000000, payableMinor: 1500000, overduePayableMinor: 0, totalOverdueMinor: 4000000, maxDaysOverdue: 12, workspaces: ["Main Shop"] },
+  ],
+};
+assert.match(answerLocally("who owes me the most?", { ...data, unifiedDebt: mockDebt }, { now, fmt }), /Adeyemi Stores/);
+assert.match(answerLocally("how much am I owed?", { ...data, unifiedDebt: mockDebt }, { now, fmt }), /65,000/);
+const ctxWithDebt = buildAiContext({ ...data, unifiedDebt: mockDebt }, { now, currency: "NGN" });
+assert.equal(ctxWithDebt.debtPosition.totalOwedToMe, 65000);
+assert.equal(ctxWithDebt.debtPosition.netDebtPosition, 50000);
+pass("assistant answers cross-workspace debt queries and includes debtPosition in AI context");
+
 console.log(`\n${ok} checks passed`);

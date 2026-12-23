@@ -8,24 +8,37 @@ import {
 } from "./business.js";
 import { budgetPeriodReport } from "./budgets.js";
 import {
+  allocatePersonalRepayments,
   effectiveTransactions,
   personalLedgerSummary,
   personalObligationState,
   projectState,
   txMinor,
 } from "./ledger.js";
+import {
+  isOperatingExpenseClassification,
+  isOperatingIncomeClassification,
+  resolveTxClassification,
+} from "./classification.js";
 import { addDays, diffDays, inPeriod, startOfWeek } from "./periods.js";
 
 const live = (arr) => (arr || []).filter((x) => !x.deleted);
 const fmtWeekLabel = (d) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
-function summarizeTransactionsInPeriod(txs, period) {
-  const active = effectiveTransactions(txs).filter((t) => inPeriod(t.date, period));
-  const sumType = (type) =>
-    active.filter((t) => t.type === type).reduce((s, t) => s + txMinor(t), 0);
-  const incomeMinor = sumType("income");
-  const expenseMinor = sumType("expense");
-  const savingsMinor = sumType("savings");
+function summarizeTransactionsInPeriod(txs, period, categories = []) {
+  const catMap = new Map(live(categories).map((c) => [c.id, c]));
+  const active = effectiveTransactions(txs).filter(
+    (t) => (t.workspaceId || "personal") === "personal" && inPeriod(t.date, period)
+  );
+  const incomeMinor = active
+    .filter((t) => t.type === "income" && isOperatingIncomeClassification(resolveTxClassification(t, catMap)))
+    .reduce((s, t) => s + txMinor(t), 0);
+  const expenseMinor = active
+    .filter((t) => t.type === "expense" && isOperatingExpenseClassification(resolveTxClassification(t, catMap)))
+    .reduce((s, t) => s + txMinor(t), 0);
+  const savingsMinor = active
+    .filter((t) => t.type === "savings")
+    .reduce((s, t) => s + txMinor(t), 0);
   return {
     incomeMinor,
     expenseMinor,
@@ -71,11 +84,14 @@ export function buildEightWeekTrend({
   const primaryCurr = (userCurrency || activeBiz[0]?.currency || "NGN").toUpperCase();
 
   if (scope === "personal" || scope === "combined") {
+    const catMap = new Map(live(tables.categories || []).map((c) => [c.id, c]));
     for (const t of effectiveTransactions(transactions)) {
+      if ((t.workspaceId || "personal") !== "personal") continue;
       const w = bucketFor(t.date);
       if (!w) continue;
-      if (t.type === "income") w.incomeMinor += txMinor(t);
-      else if (t.type === "expense") w.expenseMinor += txMinor(t);
+      const cls = resolveTxClassification(t, catMap);
+      if (t.type === "income" && isOperatingIncomeClassification(cls)) w.incomeMinor += txMinor(t);
+      else if (t.type === "expense" && isOperatingExpenseClassification(cls)) w.expenseMinor += txMinor(t);
     }
   }
 
@@ -94,6 +110,13 @@ export function buildEightWeekTrend({
       for (const e of data.expenses) {
         const w = bucketFor(e.date);
         if (w) w.expenseMinor += e.amountMinor || 0;
+      }
+      for (const ob of data.borrowedObligations || []) {
+        if (ob.kind !== "borrowed" || ob.cancelledAt) continue;
+        for (const a of allocatePersonalRepayments(ob, data.personalRepayments || [])) {
+          const w = bucketFor(a.repayment.date);
+          if (w) w.expenseMinor += a.interestPart + a.feePart + a.unallocated;
+        }
       }
     }
   }
@@ -150,7 +173,8 @@ export function buildTopCategories({
   if (scope === "personal" || scope === "combined") {
     const catById = new Map((categories || []).map((c) => [c.id, c]));
     for (const t of effectiveTransactions(transactions)) {
-      if (t.type !== "expense") continue;
+      if ((t.workspaceId || "personal") !== "personal" || t.type !== "expense") continue;
+      if (!isOperatingExpenseClassification(resolveTxClassification(t, catById))) continue;
       if (period && !inPeriod(t.date, period)) continue;
       const c = t.categoryId ? catById.get(t.categoryId) : null;
       const name = c?.name || "Uncategorised";
@@ -191,6 +215,21 @@ export function buildTopCategories({
           color: c?.color || "#94A3B8",
           amountMinor: e.amountMinor || 0,
         });
+      }
+      for (const ob of data.borrowedObligations || []) {
+        if (ob.kind !== "borrowed" || ob.cancelledAt) continue;
+        for (const a of allocatePersonalRepayments(ob, data.personalRepayments || [])) {
+          if (period && !inPeriod(a.repayment.date, period)) continue;
+          const charge = a.interestPart + a.feePart + a.unallocated;
+          if (charge <= 0) continue;
+          addEntry({
+            key: scope === "combined" ? "interest & loan fees" : "b:interest_charges",
+            id: "interest_charges",
+            name: "Interest & Loan Fees",
+            color: "#D97706",
+            amountMinor: charge,
+          });
+        }
       }
     }
   }
@@ -404,7 +443,7 @@ export function buildDashboardAlerts({
     let personalUpcomingMinor = 0;
 
     for (const ob of personalObligations) {
-      if (ob.deleted) continue;
+      if (ob.deleted || (ob.workspaceId || "personal") !== "personal") continue;
       const st = personalObligationState(ob, personalRepayments, now);
       if (st.outstandingMinor <= 0 || st.status === "cancelled" || st.status === "paid") continue;
       if (st.status === "overdue") {
@@ -533,9 +572,10 @@ export function buildDashboardOverview({
   tables = {},
   now = new Date(),
 }) {
-  const personalPeriod = summarizeTransactionsInPeriod(transactions, period);
+  const personalPeriod = summarizeTransactionsInPeriod(transactions, period, categories);
   const personalLedger = personalLedgerSummary({
     transactions,
+    categories,
     personalObligations,
     personalRepayments,
     externalProjects,
@@ -641,12 +681,13 @@ export function buildDashboardOverview({
       metrics: {
         incomeMinor: bizSum.revenue,
         expenseMinor: bizSum.expenses,
-        netCashFlowMinor: bizSum.cashIn - bizSum.expenses,
+        netCashFlowMinor: bizSum.cashIn - bizSum.cashOut,
         netProfitMinor: bizSum.netProfit,
         availableBalanceMinor: bizSum.cashPosition,
         receivablesMinor: bizSum.outstanding.totalMinor,
         overdueReceivablesMinor: bizSum.overdue.minor,
-        liabilitiesMinor: 0,
+        liabilitiesMinor: bizSum.liabilities?.borrowedOutstandingMinor || 0,
+        overdueLiabilitiesMinor: bizSum.liabilities?.borrowedOverdueMinor || 0,
         reimbursementsMinor: 0,
       },
       business: biz,
@@ -706,8 +747,10 @@ export function buildDashboardOverview({
         availableBalanceMinor: combinedOverview.combined.cash,
         receivablesMinor: personalReceivablesMinor + combinedOverview.combined.outstandingCredit,
         overdueReceivablesMinor: personalOverdueReceivablesMinor + bizOverdueReceivablesMinor,
-        overdueLiabilitiesMinor: personalLedger.borrowedOverdueMinor,
-        liabilitiesMinor: personalLedger.borrowedOutstandingMinor,
+        overdueLiabilitiesMinor:
+          (financialPosition.liabilities.personalBorrowingOverdueMinor || 0) +
+          (financialPosition.liabilities.businessBorrowingOverdueMinor || 0),
+        liabilitiesMinor: financialPosition.liabilities.totalLiabilitiesMinor,
         reimbursementsMinor: personalLedger.reimbursementReceivableMinor,
         totalAssetsMinor: financialPosition.assets.totalAssetsMinor,
         totalLiabilitiesMinor: financialPosition.liabilities.totalLiabilitiesMinor,

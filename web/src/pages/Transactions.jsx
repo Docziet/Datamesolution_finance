@@ -16,27 +16,11 @@ import ExternalProjectsPanel from "../components/ExternalProjectsPanel.jsx";
 import PersonalAuditPanel from "../components/PersonalAuditPanel.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
+import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
+import { exportReportToPdf, exportRowsToCsv, exportRowsToExcel } from "../lib/exportUtils.js";
 
 const VALID_TABS = ["ledger", "obligations", "projects", "audit"];
 const PAGE_SIZE = 20;
-
-function toCSV(rows, categories) {
-  const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const head = ["Date", "Type", "Category", "Amount", "Note", "ReversalOf"];
-  const body = rows.map((t) =>
-    [
-      new Date(t.date).toISOString().slice(0, 10),
-      t.type,
-      categories.find((c) => c.id === t.categoryId)?.name || "",
-      t.amount,
-      t.note || "",
-      t.reversalOf || "",
-    ]
-      .map(esc)
-      .join(",")
-  );
-  return [head.join(","), ...body].join("\n");
-}
 
 export default function Transactions() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -158,14 +142,63 @@ export default function Transactions() {
     setPage(1);
   }
 
+  function buildLedgerExportData() {
+    const headers = ["Date", "Type", "Category", "Amount", "Note", "ReversalOf"];
+    const bodyRows = rows.map((t) => [
+      new Date(t.date).toISOString().slice(0, 10),
+      t.type,
+      categories.find((c) => c.id === t.categoryId)?.name || "",
+      fmtMinor(txMinor(t), user?.currency || "NGN"),
+      t.note || "",
+      t.reversalOf || "",
+    ]);
+    return { headers, bodyRows };
+  }
+
   function exportCSV() {
-    const blob = new Blob([toCSV(rows, categories)], { type: "text/csv" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `datamesolution-finance-transactions-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
-    toast.success(`Exported ${rows.length} transaction${rows.length === 1 ? "" : "s"} to CSV`);
+    const { headers, bodyRows } = buildLedgerExportData();
+    exportRowsToCsv({
+      filename: `datamesolution-ledger-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows: bodyRows,
+    });
+    toast.success(`Exported ${rows.length} ledger entr${rows.length === 1 ? "y" : "ies"} to CSV`);
+  }
+
+  function exportExcel() {
+    const { headers, bodyRows } = buildLedgerExportData();
+    const curCode = user?.currency || "NGN";
+    exportRowsToExcel({
+      filename: `datamesolution-ledger-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      sheetName: "Ledger",
+      summaryRows: [
+        ["Income", fmtMinor(periodTotals.incomeMinor, curCode)],
+        ["Expenses", fmtMinor(periodTotals.expenseMinor, curCode)],
+        ["Net Cash Flow", fmtMinor(periodTotals.netCashFlowMinor, curCode)],
+      ],
+      headers,
+      rows: bodyRows,
+    });
+    toast.success(`Exported ${rows.length} ledger entr${rows.length === 1 ? "y" : "ies"} to Excel`);
+  }
+
+  async function exportPdf() {
+    const { headers, bodyRows } = buildLedgerExportData();
+    const curCode = user?.currency || "NGN";
+    await exportReportToPdf({
+      filename: `datamesolution-ledger-${new Date().toISOString().slice(0, 10)}.pdf`,
+      title: "Financial Ledger Export",
+      subtitle: `${rows.length} record${rows.length === 1 ? "" : "s"} · Period: ${activePeriod?.label || "All time"}`,
+      summaryPairs: [
+        { label: "Total Income", value: fmtMinor(periodTotals.incomeMinor, curCode) },
+        { label: "Total Expenses", value: fmtMinor(periodTotals.expenseMinor, curCode) },
+        { label: "Net Cash Flow", value: fmtMinor(periodTotals.netCashFlowMinor, curCode) },
+        { label: "Active Entries", value: String(periodTotals.activeCount) },
+      ],
+      headers,
+      rows: bodyRows,
+    });
+    toast.success(`Exported ${rows.length} ledger entr${rows.length === 1 ? "y" : "ies"} to PDF`);
   }
 
   async function handleDelete(tx) {
@@ -198,13 +231,18 @@ export default function Transactions() {
     <div className="page">
       <div className="page__header">
         <div>
-          <p className="eyebrow">Personal &amp; External Ledger</p>
-          <h1>Activity &amp; Personal Ledger</h1>
+          <p className="eyebrow">First-Class Financial Ledger</p>
+          <h1>Ledger</h1>
         </div>
         {tab === "ledger" && (
-          <button type="button" className="btn btn--ghost" onClick={exportCSV} disabled={!rows.length}>
-            <Icon name="download" size={16} /> Export CSV ({rows.length})
-          </button>
+          <ResponsiveActionBar
+            align="right"
+            actions={[
+              { id: "pdf", label: "Export PDF", shortLabel: "PDF", icon: "reports", variant: "primary", disabled: !rows.length, onClick: exportPdf },
+              { id: "excel", label: "Export Excel", shortLabel: "Excel", icon: "download", variant: "secondary", disabled: !rows.length, onClick: exportExcel },
+              { id: "csv", label: `Export CSV (${rows.length})`, shortLabel: `CSV (${rows.length})`, icon: "download", variant: "ghost", disabled: !rows.length, onClick: exportCSV },
+            ]}
+          />
         )}
       </div>
 
@@ -213,11 +251,12 @@ export default function Transactions() {
           label="Personal ledger sections"
           value={tab}
           onChange={setTab}
+          maxMobileVisible={3}
           options={[
-            ["ledger", `Personal Ledger (${transactions.length})`],
-            ["obligations", `Borrowing & Lending (${personalObligations.length})`],
-            ["projects", `Projects & Held Funds (${externalProjects.length})`],
-            ["audit", "Audit Trail"],
+            ["ledger", `Personal Ledger (${transactions.length})`, "Ledger"],
+            ["obligations", `Borrowing & Lending (${personalObligations.length})`, "Loans"],
+            ["projects", `Projects & Held Funds (${externalProjects.length})`, "Projects"],
+            ["audit", "Audit Trail", "Audit"],
           ]}
         />
       </div>

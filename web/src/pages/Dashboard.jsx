@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   BarChart,
@@ -13,14 +13,12 @@ import {
   CartesianGrid,
 } from "recharts";
 import { useAuth } from "../context/AuthContext.jsx";
-import { useInstall } from "../context/InstallContext.jsx";
 import { useData } from "../lib/store.jsx";
 import { detectAnomalies, forecastMonth, generateInsights, healthScore } from "../lib/ai/insights.js";
 import { buildDashboardOverview } from "../../../shared/overview.js";
 import { buildHistoryPeriodOptions, resolvePeriod } from "../../../shared/periods.js";
 import { fmtMinor } from "../../../shared/money.js";
 import { toInputDate } from "../lib/dates.js";
-import Select from "../components/Select.jsx";
 import TransactionForm from "../components/TransactionForm.jsx";
 import HealthRing from "../components/HealthRing.jsx";
 import InsightList from "../components/InsightList.jsx";
@@ -31,16 +29,20 @@ import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
+import InsightShareModal, { ShareCardButton } from "../components/InsightShareModal.jsx";
+import OnboardingChecklist from "../components/OnboardingChecklist.jsx";
+import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
+import TransactionBreakdownModal from "../components/TransactionBreakdownModal.jsx";
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { installed, triggerInstall } = useInstall();
   const toast = useToast();
   const palette = useChartPalette();
   const {
     transactions: txs,
     categories,
     budgets,
+    budgetPeriods = [],
     goals,
     businesses,
     personalObligations,
@@ -48,6 +50,7 @@ export default function Dashboard() {
     externalProjects,
     projectEntries,
     personalLedger,
+    unifiedDebt,
     tables,
     fmt,
     model,
@@ -61,6 +64,26 @@ export default function Dashboard() {
   const [customFrom, setCustomFrom] = useState(() => toInputDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)));
   const [customTo, setCustomTo] = useState(() => toInputDate(new Date()));
   const [presetType, setPresetType] = useState(null);
+  const [shareCard, setShareCard] = useState(null);
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const [openPopover, setOpenPopover] = useState(null); // null | "scope" | "period"
+  const popoverRef = useRef(null);
+
+  useEffect(() => {
+    if (!openPopover) return undefined;
+    const onDown = (e) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target)) setOpenPopover(null);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") setOpenPopover(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [openPopover]);
 
   const periodOptions = useMemo(() => {
     const dates = [
@@ -189,131 +212,236 @@ export default function Dashboard() {
   const topCatSummary = overview.topCategoriesSummary;
   const topCats = topCatSummary?.items || [];
 
+  const goalMilestone = (() => {
+    const activeGoals = goals || [];
+    if (!activeGoals.length) return null;
+    const totalTarget = activeGoals.reduce(
+      (s, g) => s + (Number.isSafeInteger(g.targetAmountMinor) ? g.targetAmountMinor : Math.round((Number(g.targetAmount) || 0) * 100)),
+      0
+    );
+    const totalCurrent = activeGoals.reduce(
+      (s, g) => s + (Number.isSafeInteger(g.currentAmountMinor) ? g.currentAmountMinor : Math.round((Number(g.currentAmount) || 0) * 100)),
+      0
+    );
+    const pct = totalTarget > 0 ? Math.min(100, Math.round((totalCurrent / totalTarget) * 100)) : 0;
+    const completedCount = activeGoals.filter((g) => {
+      const tgt = Number.isSafeInteger(g.targetAmountMinor) ? g.targetAmountMinor : Math.round((Number(g.targetAmount) || 0) * 100);
+      const curG = Number.isSafeInteger(g.currentAmountMinor) ? g.currentAmountMinor : Math.round((Number(g.currentAmount) || 0) * 100);
+      return tgt > 0 && curG >= tgt;
+    }).length;
+    return { count: activeGoals.length, totalTarget, totalCurrent, pct, completedCount };
+  })();
+
   return (
     <div className="page">
-      <div className="dash-scope-bar" aria-label="Workspace and reporting period">
-        <div className="dash-scope-bar__meta">
-          <span className="eyebrow" style={{ margin: 0 }}>
-            {overview.scopeLabel} · {overview.periodLabel}
-          </span>
-        </div>
-        <div className="dash-scope-bar__controls">
-          <Select
-            value={effectiveScope}
-            onChange={(e) => setScope(e.target.value)}
-            aria-label="Dashboard workspace scope"
-          >
-            <option value="personal">Personal Account</option>
-            {businesses.map((b) => (
-              <option key={b.id} value={`business:${b.id}`}>
-                Business: {b.name} ({b.currency})
-              </option>
-            ))}
-            {businesses.length > 0 && (
-              <option value="combined">Combined Overview ({businesses.length + 1} workspaces)</option>
-            )}
-          </Select>
-          <Select
-            value={periodId}
-            onChange={(e) => setPeriodId(e.target.value)}
-            aria-label="Dashboard reporting period"
-          >
-            {periodOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>{opt.label}</option>
-            ))}
-          </Select>
-          {periodId === "custom" && (
-            <div className="filters__dates">
-              <input
-                type="date"
-                className="filters__date"
-                aria-label="Dashboard from date"
-                value={customFrom}
-                max={customTo || undefined}
-                onChange={(e) => setCustomFrom(e.target.value)}
-              />
-              <input
-                type="date"
-                className="filters__date"
-                aria-label="Dashboard to date"
-                value={customTo}
-                min={customFrom || undefined}
-                onChange={(e) => setCustomTo(e.target.value)}
-              />
+      <header className="dash-header dash-header--compact" aria-label="Workspace and reporting period">
+        <div>
+          <h1 className="dash-header__title">
+            {(() => {
+              const hr = nowAnchor.getHours();
+              const sal = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
+              return `${sal}, ${user.name.split(" ")[0]}`;
+            })()}
+          </h1>
+          <div className="dash-inline-selectors" ref={popoverRef}>
+            <div className="dash-inline-wrap">
+              <button
+                type="button"
+                className={`dash-inline-trigger ${openPopover === "scope" ? "is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={openPopover === "scope"}
+                onClick={() => setOpenPopover((p) => (p === "scope" ? null : "scope"))}
+              >
+                <Icon name="wallet" size={13} />
+                <span>{overview.scopeLabel}</span>
+                <Icon name="chevronDown" size={13} />
+              </button>
+              {openPopover === "scope" && (
+                <div className="dash-inline-popover" role="listbox" aria-label="Select account scope">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={effectiveScope === "personal"}
+                    className={`dash-inline-opt ${effectiveScope === "personal" ? "is-active" : ""}`}
+                    onClick={() => {
+                      setScope("personal");
+                      setOpenPopover(null);
+                    }}
+                  >
+                    Personal Account
+                  </button>
+                  {businesses.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      role="option"
+                      aria-selected={effectiveScope === `business:${b.id}`}
+                      className={`dash-inline-opt ${effectiveScope === `business:${b.id}` ? "is-active" : ""}`}
+                      onClick={() => {
+                        setScope(`business:${b.id}`);
+                        setOpenPopover(null);
+                      }}
+                    >
+                      {b.name} ({b.currency})
+                    </button>
+                  ))}
+                  {businesses.length > 0 && (
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={effectiveScope === "combined"}
+                      className={`dash-inline-opt ${effectiveScope === "combined" ? "is-active" : ""}`}
+                      onClick={() => {
+                        setScope("combined");
+                        setOpenPopover(null);
+                      }}
+                    >
+                      Combined Overview ({businesses.length + 1})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
-          )}
+
+            <span className="dash-inline-sep" aria-hidden="true">·</span>
+
+            <div className="dash-inline-wrap">
+              <button
+                type="button"
+                className={`dash-inline-trigger ${openPopover === "period" ? "is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={openPopover === "period"}
+                onClick={() => setOpenPopover((p) => (p === "period" ? null : "period"))}
+              >
+                <Icon name="calendar" size={13} />
+                <span>{overview.periodLabel}</span>
+                <Icon name="chevronDown" size={13} />
+              </button>
+              {openPopover === "period" && (
+                <div className="dash-inline-popover dash-inline-popover--right" role="listbox" aria-label="Select period">
+                  {periodOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="option"
+                      aria-selected={periodId === opt.id}
+                      className={`dash-inline-opt ${periodId === opt.id ? "is-active" : ""}`}
+                      onClick={() => {
+                        setPeriodId(opt.id);
+                        if (opt.id !== "custom") setOpenPopover(null);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {periodId === "custom" && (
+              <div className="dash-inline-dates">
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="Dashboard from date"
+                  value={customFrom}
+                  max={customTo || undefined}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                />
+                <input
+                  type="date"
+                  className="filters__date"
+                  aria-label="Dashboard to date"
+                  value={customTo}
+                  min={customFrom || undefined}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </header>
 
       <section className="hero" aria-label="Financial overview balance">
-        <div className="hero__main">
-          <p className="eyebrow eyebrow--light">
-            {overview.scopeLabel} · {overview.periodLabel}
-          </p>
-          <h1 className="hero__greet">Hello, {user.name.split(" ")[0]}</h1>
-          <p className="hero__label">
-            {overview.scopeType === "business"
-              ? `${overview.business.name} cash position`
-              : overview.scopeType === "combined"
-                ? "Combined cash position (Personal + Businesses)"
-                : "Own personal cash balance"}
-            {overview.scopeType !== "business" && personalLedger.thirdPartyCashHeldMinor > 0
-              ? ` · Excludes ${fmtMinor(personalLedger.thirdPartyCashHeldMinor, user?.currency)} held for others`
-              : ""}
-          </p>
-          <p className="hero__value">{mf(m.availableBalanceMinor)}</p>
-          <div className="hero__chips">
-            <span className="hero-chip hero-chip--income">
-              <i>{overview.scopeType === "business" ? "Revenue" : "Income"}</i>
-              <b>{mf(m.incomeMinor)}</b>
-            </span>
-            <span className="hero-chip hero-chip--spent">
-              <i>Expenses</i>
-              <b>{mf(m.expenseMinor)}</b>
-            </span>
-            <span className="hero-chip hero-chip--saved">
-              <i>Net cash flow</i>
-              <b>{mf(m.netCashFlowMinor)}</b>
-            </span>
-          </div>
-          {overview.scopeType === "personal" && (
-            <p className="hero__sub" style={{ marginTop: 12 }}>
-              <span>
-                {overview.personalPeriod.txCount} personal transaction
-                {overview.personalPeriod.txCount === 1 ? "" : "s"} in {overview.periodLabel}
-              </span>
-              <span>Excludes business entries, own-account transfers &amp; loan principal</span>
+        <div className="hero__top">
+          <div className="hero__main">
+            <p className="hero__label">
+              {overview.scopeType === "business"
+                ? `${overview.business.name} cash position`
+                : overview.scopeType === "combined"
+                  ? "Combined cash position (Personal + Businesses)"
+                  : "Available personal balance"}
+              {overview.scopeType !== "business" && personalLedger.thirdPartyCashHeldMinor > 0
+                ? ` · Excludes ${fmtMinor(personalLedger.thirdPartyCashHeldMinor, user?.currency)} held for others`
+                : ""}
             </p>
-          )}
-        </div>
-        <div className="hero__actions">
-          <button
-            type="button"
-            className="btn btn--gold btn--lg"
-            onClick={() => startPersonalQuickEntry("expense")}
-          >
-            <Icon name="plus" size={18} stroke={2.6} /> Add transaction
-          </button>
-          <Link className="btn btn--ghost-dark btn--lg" to="/transactions">
-            <Icon name="wallet" size={18} /> Personal Ledger
-          </Link>
-          <Link className="btn btn--ghost-dark btn--lg" to="/business">
-            <Icon name="business" size={18} /> Business Hub
-          </Link>
-          <Link className="btn btn--ghost-dark btn--lg" to="/coach">
-            <Icon name="coach" size={18} /> Ask AI Coach
-          </Link>
-          {!installed && (
+            <p className="hero__value tabular-nums">{mf(m.availableBalanceMinor)}</p>
+            {overview.scopeType === "personal" && (
+              <p className="hero__sub">
+                <button
+                  type="button"
+                  className="hero__summary-trigger"
+                  onClick={() => setBreakdownOpen(true)}
+                >
+                  {overview.personalPeriod.txCount} transaction
+                  {overview.personalPeriod.txCount === 1 ? "" : "s"} in {overview.periodLabel} · View breakdown →
+                </button>
+                <span>Excludes business entries, own transfers &amp; loan principal</span>
+              </p>
+            )}
+          </div>
+          <div className="hero__primary-actions" role="group" aria-label="Primary actions">
             <button
               type="button"
-              className="btn btn--ghost-dark btn--lg mobile-install-cta"
-              onClick={triggerInstall}
+              className="hero-action-btn hero-action-btn--primary"
+              onClick={() => startPersonalQuickEntry("expense")}
             >
-              <Icon name="download" size={18} /> Install App
+              <Icon name="plus" size={18} stroke={2.4} />
+              <span>Add Transaction</span>
             </button>
-          )}
+            <div className="hero__secondary-actions">
+              <Link to="/transactions" className="hero-action-btn hero-action-btn--secondary">
+                <Icon name="transactions" size={15} />
+                <span>Ledger</span>
+              </Link>
+              <Link to="/business" className="hero-action-btn hero-action-btn--secondary">
+                <Icon name="business" size={15} />
+                <span>Business</span>
+              </Link>
+            </div>
+          </div>
         </div>
+
+        <button
+          type="button"
+          className="hero__chips hero__chips--interactive"
+          onClick={() => setBreakdownOpen(true)}
+          aria-label="Open interactive transaction summary and breakdown"
+        >
+          <span className="hero-chip hero-chip--income">
+            <i>{overview.scopeType === "business" ? "Revenue" : "Income"}</i>
+            <b className="tabular-nums">{mf(m.incomeMinor)}</b>
+          </span>
+          <span className="hero-chip hero-chip--spent">
+            <i>Expenses</i>
+            <b className="tabular-nums">{mf(m.expenseMinor)}</b>
+          </span>
+          <span className="hero-chip hero-chip--saved">
+            <i>Net cash flow</i>
+            <b className="tabular-nums">{mf(m.netCashFlowMinor)}</b>
+          </span>
+        </button>
       </section>
+
+      <OnboardingChecklist
+        user={user}
+        txCount={txs.length}
+        budgetCount={budgets.length}
+        budgetPeriodCount={budgetPeriods.length}
+        goalCount={goals.length}
+        aiConversationCount={(tables.ai_conversations || []).filter((c) => !c.deleted).length}
+        onAddTransaction={() => startPersonalQuickEntry("expense")}
+      />
 
       {rec && rec.businessCount > 0 && (
         <section className="dash-receivables-bar" aria-label="Customer receivables summary">
@@ -357,59 +485,83 @@ export default function Dashboard() {
         </section>
       )}
 
-      <section className="quick-actions" aria-label="Quick financial actions">
-        <button type="button" className="btn btn--ghost btn--small" onClick={() => startPersonalQuickEntry("income")}>
-          <Icon name="arrowDown" size={14} /> Add Income
-        </button>
-        <button type="button" className="btn btn--ghost btn--small" onClick={() => startPersonalQuickEntry("expense")}>
-          <Icon name="arrowUp" size={14} /> Add Expense
-        </button>
-        <Link to={`/business${bizQuery ? `${bizQuery}&tab=sales` : "?tab=sales"}`} className="btn btn--ghost btn--small">
-          <Icon name="business" size={14} /> Record Sale
-        </Link>
-        <Link to={`/business${bizQuery ? `${bizQuery}&tab=customers` : "?tab=customers"}`} className="btn btn--ghost btn--small">
-          <Icon name="users" size={14} /> Add Customer
-        </Link>
-        <Link
-          to={firstBiz ? `/business?ws=${firstBiz.id}&tab=credit` : "/transactions?tab=obligations"}
-          className="btn btn--ghost btn--small"
-        >
-          <Icon name="credit" size={14} /> Record Repayment
-        </Link>
-        <Link to="/transactions?tab=obligations" className="btn btn--ghost btn--small">
-          <Icon name="wallet" size={14} /> Borrowed / Lent
-        </Link>
-        <Link to="/transactions?tab=projects" className="btn btn--ghost btn--small">
-          <Icon name="plus" size={14} /> Reimbursement
-        </Link>
-        <Link to="/reports" className="btn btn--ghost btn--small">
-          <Icon name="reports" size={14} /> View Reports
-        </Link>
+      <section className="dash-quick-bar" aria-label="Quick financial actions">
+        <ResponsiveActionBar
+          actions={[
+            { id: "income", label: "Add Income", shortLabel: "Income", icon: "arrowDown", variant: "ghost", onClick: () => startPersonalQuickEntry("income") },
+            { id: "expense", label: "Add Expense", shortLabel: "Expense", icon: "arrowUp", variant: "ghost", onClick: () => startPersonalQuickEntry("expense") },
+            { id: "sale", label: "Record Sale", shortLabel: "Sale", icon: "business", variant: "ghost", to: `/business${bizQuery ? `${bizQuery}&tab=sales` : "?tab=sales"}` },
+            { id: "repay", label: "Record Repayment", shortLabel: "Repay", icon: "credit", variant: "ghost", to: firstBiz ? `/business?ws=${firstBiz.id}&tab=credit` : "/transactions?tab=obligations" },
+            { id: "summary", label: "Tx Breakdown", shortLabel: "Summary", icon: "trend", variant: "ghost", onClick: () => setBreakdownOpen(true) },
+            { id: "reports", label: "Reports", shortLabel: "Reports", icon: "reports", variant: "ghost", to: "/reports" },
+          ]}
+        />
       </section>
 
-      <div className="two-col two-col--even" style={{ marginTop: 0, marginBottom: 24 }}>
+      <p className="dash-section-label dash-section-label--first">Trends &amp; spending</p>
+      <div className="dash-grid-analytics">
         <section className="panel" aria-label="Eight-week financial trend">
           <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
             <div>
               <h2 style={{ marginBottom: 2 }}>8-week trend</h2>
               <p className="muted" style={{ margin: 0 }}>{overview.scopeLabel}</p>
             </div>
-            {eightWeekHasActivity && (
-              <div className="chart-legend" aria-hidden="true">
-                <span>
-                  <i className="chart-legend__dot" style={{ background: palette.income }} />
-                  {overview.scopeType === "business" ? "Revenue" : "Income"}
-                </span>
-                <span>
-                  <i className="chart-legend__dot" style={{ background: palette.expense }} />
-                  Expenses
-                </span>
-              </div>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {eightWeekHasActivity && (
+                <div className="chart-legend" aria-hidden="true">
+                  <span>
+                    <i className="chart-legend__dot" style={{ background: palette.income }} />
+                    {overview.scopeType === "business" ? "Revenue" : "Income"}
+                  </span>
+                  <span>
+                    <i className="chart-legend__dot" style={{ background: palette.expense }} />
+                    Expenses
+                  </span>
+                </div>
+              )}
+              {eightWeekHasActivity && (
+                <ShareCardButton
+                  ariaLabel="Share 8-week trend card"
+                  onClick={() => {
+                    const incTotal = overview.eightWeekTrend.reduce((s, w) => s + (w.incomeMinor || 0), 0);
+                    const expTotal = overview.eightWeekTrend.reduce((s, w) => s + (w.expenseMinor || 0), 0);
+                    const incLabel = overview.scopeType === "business" ? "Revenue" : "Income";
+                    setShareCard({
+                      eyebrow: "Weekly Trend",
+                      title: "8-Week Trend",
+                      subtitle: `${overview.scopeLabel} cash flow snapshot`,
+                      workspaceName: overview.scopeLabel,
+                      periodLabel: "Last 8 weeks",
+                      metrics: [
+                        { label: `Total ${incLabel}`, value: mf(incTotal), tone: "pos" },
+                        { label: "Total Expenses", value: mf(expTotal), tone: "neg" },
+                        { label: "Net Flow", value: mf(incTotal - expTotal), tone: incTotal - expTotal >= 0 ? "pos" : "neg" },
+                      ],
+                      chartMode: "bar",
+                      seriesLabels: [incLabel, "Expenses"],
+                      chartSeries: overview.eightWeekTrend.map((w) => ({
+                        label: w.label,
+                        a: w.income,
+                        b: w.expense,
+                      })),
+                    });
+                  }}
+                />
+              )}
+            </div>
           </div>
           {!eightWeekHasActivity ? (
-            <EmptyState icon="trend" title="No 8-week activity yet">
-              Record income or expenses in {overview.scopeLabel} to see your weekly trend.
+            <EmptyState
+              compact
+              icon="trend"
+              title="No 8-week activity yet"
+              action={
+                <button type="button" className="btn btn--primary btn--small" onClick={() => startPersonalQuickEntry("expense")}>
+                  <Icon name="plus" size={14} /> Log first entry
+                </button>
+              }
+            >
+              Record income or expenses in {overview.scopeLabel} to unlock your weekly trend.
             </EmptyState>
           ) : (
             <div className="chart-wrap">
@@ -464,17 +616,50 @@ export default function Dashboard() {
                 {topCatSummary?.totalExpenseMinor > 0 ? ` · ${mf(topCatSummary.totalExpenseMinor)} spent` : ""}
               </p>
             </div>
-            <Link to={overview.scopeType === "business" ? `/business${bizQuery}&tab=expenses` : "/categories"} className="link-small">
-              {overview.scopeType === "business" ? "Business expenses" : "Manage categories"}
-            </Link>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Link to={overview.scopeType === "business" ? `/business${bizQuery}&tab=expenses` : "/categories"} className="link-small">
+                {overview.scopeType === "business" ? "Business expenses" : "Manage categories"}
+              </Link>
+              {topCats.length > 0 && (
+                <ShareCardButton
+                  compact
+                  ariaLabel="Share top categories card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Spending Breakdown",
+                      title: "Top Spending Categories",
+                      subtitle: `${overview.scopeLabel} · ${overview.periodLabel}`,
+                      workspaceName: overview.scopeLabel,
+                      periodLabel: overview.periodLabel,
+                      metrics: [
+                        { label: "Total Spent", value: mf(topCatSummary?.totalExpenseMinor || 0), tone: "neg" },
+                        { label: "Categories", value: String(topCats.length) },
+                      ],
+                      bars: topCats.slice(0, 6).map((c) => ({
+                        label: c.name,
+                        value: mf(c.amountMinor),
+                        pct: c.pct,
+                        color: c.color,
+                      })),
+                    })
+                  }
+                />
+              )}
+            </div>
           </div>
           {topCats.length === 0 ? (
-            <div className="top-cats__empty">
-              <strong>No categorised spending in {overview.periodLabel}</strong>
-              <p className="muted" style={{ margin: "4px 0 0" }}>
-                Expenses logged in {overview.scopeLabel} for this period will appear here with amounts and shares.
-              </p>
-            </div>
+            <EmptyState
+              compact
+              icon="tag"
+              title={`No spending in ${overview.periodLabel}`}
+              action={
+                <button type="button" className="btn btn--ghost btn--small" onClick={() => startPersonalQuickEntry("expense")}>
+                  <Icon name="plus" size={14} /> Add expense
+                </button>
+              }
+            >
+              Categorised expenses in {overview.scopeLabel} will appear here with amounts and shares.
+            </EmptyState>
           ) : (
             <ul className="top-cats" aria-label="Top spending categories list">
               {topCats.map((c) => (
@@ -508,10 +693,30 @@ export default function Dashboard() {
         </section>
       </div>
 
-      <div className="two-col two-col--even" style={{ marginTop: 0, marginBottom: 24 }}>
+      <p className="dash-section-label">Alerts &amp; budget</p>
+      <div className="dash-grid-split">
         <section className="panel" aria-label="Financial alerts">
           <div className="panel__head" style={{ marginBottom: 12 }}>
             <h2 style={{ margin: 0 }}>Financial Alerts ({allAlerts.length})</h2>
+            <ShareCardButton
+              ariaLabel="Share financial alerts card"
+              onClick={() =>
+                setShareCard({
+                  eyebrow: "Financial Alerts",
+                  title: allAlerts.length ? `${allAlerts.length} Active Alert${allAlerts.length === 1 ? "" : "s"}` : "All Clear Right Now",
+                  subtitle: overview.scopeLabel,
+                  workspaceName: overview.scopeLabel,
+                  periodLabel: overview.periodLabel,
+                  bullets: allAlerts.length
+                    ? allAlerts.slice(0, 6).map((al) => ({
+                        title: al.title,
+                        detail: [al.detail, al.amountMinor != null ? mf(al.amountMinor) : null].filter(Boolean).join(" · "),
+                        tone: al.tone,
+                      }))
+                    : [{ title: "Healthy standing", detail: "No overdue balances, pending reimbursements, or budget warnings.", tone: "good" }],
+                })
+              }
+            />
           </div>
           {allAlerts.length === 0 ? (
             <EmptyState icon="check" title="All clear right now">
@@ -521,9 +726,12 @@ export default function Dashboard() {
             <ul className="alert-list">
               {allAlerts.map((al) => (
                 <li key={al.id} className={`alert-row alert-row--${al.tone}`}>
-                  <div className="alert-row__main">
-                    <strong>{al.title}</strong>
-                    <span className="muted-text" style={{ textTransform: "none" }}>{al.detail}</span>
+                  <div className="alert-row__left">
+                    <span className="alert-row__dot" aria-hidden="true" />
+                    <div className="alert-row__main">
+                      <strong>{al.title}</strong>
+                      <span className="muted-text" style={{ textTransform: "none" }}>{al.detail}</span>
+                    </div>
                   </div>
                   <div className="alert-row__right">
                     {al.amountMinor != null && (
@@ -543,11 +751,31 @@ export default function Dashboard() {
           <section className="panel" aria-label="Business receivables summary">
             <div className="panel__head" style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>{overview.business.name} · Credit &amp; Loans</h2>
-              <Link to={`/business?ws=${overview.business.id}&tab=customers`} className="link-small">
-                Open Customers
-              </Link>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Link to={`/business?ws=${overview.business.id}&tab=customers`} className="link-small">
+                  Open Customers
+                </Link>
+                <ShareCardButton
+                  compact
+                  ariaLabel="Share business credit and loans card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Business Credit",
+                      title: `${overview.business.name} · Credit & Loans`,
+                      workspaceName: overview.business.name,
+                      periodLabel: overview.periodLabel,
+                      metrics: [
+                        { label: "Credit Sales Due", value: mf(overview.businessSummary.outstanding.creditMinor) },
+                        { label: "Cash Loans Due", value: mf(overview.businessSummary.outstanding.loansMinor) },
+                        { label: "Overdue Balances", value: mf(overview.businessSummary.overdue.minor), tone: overview.businessSummary.overdue.minor > 0 ? "neg" : "pos" },
+                        { label: "Open Accounts", value: `${overview.businessSummary.outstanding.customers} customer(s)` },
+                      ],
+                    })
+                  }
+                />
+              </div>
             </div>
-            <div className="budget-dash-metrics">
+            <div className="dash-metrics-hairline">
               <div>
                 <span>Credit sales due</span>
                 <b>{mf(overview.businessSummary.outstanding.creditMinor)}</b>
@@ -572,15 +800,55 @@ export default function Dashboard() {
           <section className="panel" aria-label="Monthly budget summary">
             <div className="panel__head" style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0 }}>Monthly Budget Summary</h2>
-              <Link to="/budgets" className="link-small">Manage budgets</Link>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Link to="/budgets" className="link-small">Manage budgets</Link>
+                {bSum && bSum.budgetCount > 0 && (
+                  <ShareCardButton
+                    compact
+                    ariaLabel="Share monthly budget summary card"
+                    onClick={() =>
+                      setShareCard({
+                        eyebrow: "Monthly Budget",
+                        title: "Monthly Budget Summary",
+                        subtitle: `${bSum.exceedingCount} exceeding · ${bSum.approachingCount} approaching · ${bSum.onTrackCount} on track`,
+                        workspaceName: overview.scopeLabel,
+                        periodLabel: overview.periodLabel,
+                        metrics: [
+                          { label: "Monthly Budget", value: mf(bSum.totalBudgetMinor) },
+                          { label: "Spent", value: mf(bSum.totalSpentMinor), tone: bSum.exceedingCount > 0 ? "neg" : "default" },
+                          { label: "Remaining", value: mf(bSum.totalRemainingMinor), tone: bSum.totalRemainingMinor < 0 ? "neg" : "pos" },
+                          { label: "Consumed", value: `${bSum.pctConsumedRounded}%`, tone: bSum.exceedingCount > 0 ? "neg" : bSum.approachingCount > 0 ? "warn" : "pos" },
+                        ],
+                        bars: [
+                          {
+                            label: "Overall budget consumed",
+                            value: `${mf(bSum.totalSpentMinor)} / ${mf(bSum.totalBudgetMinor)}`,
+                            pct: Math.min(100, bSum.pctConsumedRounded),
+                            color: bSum.exceedingCount > 0 ? "#ef4444" : bSum.approachingCount > 0 ? "#f5b800" : "#22c55e",
+                          },
+                        ],
+                      })
+                    }
+                  />
+                )}
+              </div>
             </div>
             {!bSum || bSum.budgetCount === 0 ? (
-              <EmptyState icon="budgets" title="No monthly budgets configured">
-                Set category limits in Budgets to track percentage consumed and remaining allowance.
+              <EmptyState
+                compact
+                icon="budgets"
+                title="No monthly budgets configured"
+                action={
+                  <Link to="/budgets?setup=1" className="btn btn--primary btn--small">
+                    Set up budget
+                  </Link>
+                }
+              >
+                Set category limits to track percentage consumed and remaining allowance.
               </EmptyState>
             ) : (
               <div>
-                <div className="budget-dash-metrics">
+                <div className="dash-metrics-hairline">
                   <div>
                     <span>Monthly Budget</span>
                     <b>{mf(bSum.totalBudgetMinor)}</b>
@@ -619,43 +887,117 @@ export default function Dashboard() {
         )}
       </div>
 
-      <PromoCarousel />
-
-      <section className="panel biz-strip" style={{ marginBottom: 24 }} aria-label="Personal obligations and external funds">
-        <div className="panel__head" style={{ flexWrap: "wrap", gap: 10 }}>
+      <p className="dash-section-label">Debts &amp; workspaces</p>
+      <section className="panel biz-strip" style={{ marginBottom: 22 }} aria-label="My Money Owed and unified debt position">
+        <div className="panel__head" style={{ flexWrap: "wrap", gap: 10, marginBottom: ((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0) === 0 && (unifiedDebt?.totalIOweMinor || 0) === 0 && !hasExtendedPersonal) ? 0 : 14 }}>
           <div>
-            <p className="eyebrow">Personal obligations &amp; external funds</p>
-            <h2 style={{ marginBottom: 4 }}>
-              {hasExtendedPersonal
-                ? "Borrowing, lending, reimbursements & held funds"
-                : "Keep borrowing, lending, reimbursements & third-party funds separate"}
-            </h2>
+            <p className="eyebrow">Unified Debt Hub</p>
+            <h2 style={{ marginBottom: 4 }}>My Money Owed — Cross-Workspace Position</h2>
+            {((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0) === 0 && (unifiedDebt?.totalIOweMinor || 0) === 0 && !hasExtendedPersonal) && (
+              <p className="muted" style={{ margin: 0 }}>
+                No open receivables, loans, or held funds right now. Track personal or business debts across every workspace here.
+              </p>
+            )}
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <Link to="/transactions?tab=obligations" className="btn btn--ghost btn--small">Borrowing &amp; Lending</Link>
-            <Link to="/transactions?tab=projects" className="btn btn--primary btn--small">Projects &amp; Held Funds</Link>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <Link to="/owed" className="btn btn--primary btn--small">Open My Money Owed</Link>
+            <Link to="/transactions?tab=obligations" className="btn btn--ghost btn--small">Loans &amp; Debts</Link>
+            <ShareCardButton
+              compact
+              ariaLabel="Share money owed position card"
+              onClick={() => {
+                const openContacts = (unifiedDebt?.contacts || []).filter((c) => c.openCount > 0).slice(0, 3);
+                const totalOwed = (unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0);
+                setShareCard({
+                  eyebrow: "Unified Debt Hub",
+                  title: "My Money Owed Position",
+                  subtitle: "Cross-workspace receivables and obligations",
+                  workspaceName: overview.scopeLabel,
+                  periodLabel: overview.periodLabel,
+                  metrics: [
+                    { label: "Owed to Me", value: fmtMinor(totalOwed, user?.currency), tone: "pos" },
+                    { label: "Total I Owe", value: fmtMinor(unifiedDebt?.totalIOweMinor || 0, user?.currency), tone: (unifiedDebt?.totalIOweMinor || 0) > 0 ? "neg" : "default" },
+                    { label: "Net Position", value: fmtMinor(unifiedDebt?.netDebtPositionMinor || 0, user?.currency), tone: (unifiedDebt?.netDebtPositionMinor || 0) >= 0 ? "pos" : "neg" },
+                  ],
+                  bullets: openContacts.map((c) => ({
+                    title: c.displayName,
+                    detail: `Owed to me: ${fmtMinor(c.receivableMinor, user?.currency)} · I owe: ${fmtMinor(c.payableMinor, user?.currency)}${c.totalOverdueMinor > 0 ? ` · Overdue ${fmtMinor(c.totalOverdueMinor, user?.currency)}` : ""}`,
+                    tone: c.totalOverdueMinor > 0 ? "danger" : "info",
+                  })),
+                });
+              }}
+            />
           </div>
         </div>
+
+        {((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0) > 0 || (unifiedDebt?.totalIOweMinor || 0) > 0 || hasExtendedPersonal) && (
+          <div className="dash-strip-open">
+            <div>
+              <span>Total Owed to Me (Receivables)</span>
+              <strong className="text-pos">
+                {fmtMinor((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0), user?.currency)}
+              </strong>
+            </div>
+            <div>
+              <span>Total I Owe (Personal + Business)</span>
+              <strong className={(unifiedDebt?.totalIOweMinor || 0) > 0 ? "text-neg" : ""}>
+                {fmtMinor(unifiedDebt?.totalIOweMinor || 0, user?.currency)}
+              </strong>
+            </div>
+            <div>
+              <span>Net Debt Position</span>
+              <strong className={(unifiedDebt?.netDebtPositionMinor || 0) >= 0 ? "text-pos" : "text-neg"}>
+                {fmtMinor(unifiedDebt?.netDebtPositionMinor || 0, user?.currency)}
+              </strong>
+            </div>
+          </div>
+        )}
+
+        {(unifiedDebt?.contacts || []).filter((c) => c.openCount > 0).length > 0 && (
+          <div className="owed-list">
+            {(unifiedDebt.contacts || [])
+              .filter((c) => c.openCount > 0)
+              .slice(0, 3)
+              .map((c) => (
+                <div key={c.id} className="owed-contact-row">
+                  <div className="owed-contact-row__main">
+                    <Link to={`/contacts/${encodeURIComponent(c.id)}`} className="owed-contact-row__name">
+                      {c.displayName}
+                    </Link>
+                    <div className="ledger-meta-line">
+                      <span>{c.workspaces?.join(", ") || "Personal Account"}</span>
+                      {c.totalOverdueMinor > 0 && (
+                        <>
+                          <span className="ledger-meta-sep">·</span>
+                          <span className="text-neg"><strong>Overdue {fmtMinor(c.totalOverdueMinor, user?.currency)}</strong></span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="owed-contact-row__figures">
+                    <div>
+                      <small>Owed to Me</small>
+                      <strong className={c.receivableMinor > 0 ? "text-pos" : ""}>{fmtMinor(c.receivableMinor, user?.currency)}</strong>
+                    </div>
+                    <div>
+                      <small>I Owe</small>
+                      <strong className={c.payableMinor > 0 ? "text-neg" : ""}>{fmtMinor(c.payableMinor, user?.currency)}</strong>
+                    </div>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+
         {hasExtendedPersonal && (
-          <div className="biz-strip__grid">
-            <div>
-              <span>Own personal cash</span>
-              <b>{fmtMinor(personalLedger.userPersonalCashMinor, user?.currency)}</b>
-            </div>
-            <div>
-              <span>You owe (borrowed)</span>
-              <b className={personalLedger.borrowedOutstandingMinor > 0 ? "text-neg" : ""}>
-                {fmtMinor(personalLedger.borrowedOutstandingMinor, user?.currency)}
-              </b>
-            </div>
-            <div>
-              <span>Owed to you (lent + reimbursements)</span>
-              <b>{fmtMinor(personalLedger.lentOutstandingMinor + personalLedger.reimbursementReceivableMinor, user?.currency)}</b>
-            </div>
-            <div>
-              <span>Third-party held (not yours)</span>
-              <b>{fmtMinor(personalLedger.thirdPartyCashHeldMinor, user?.currency)}</b>
-            </div>
+          <div className="ledger-meta-line" style={{ marginTop: 10 }}>
+            <span>Own personal cash: <strong>{fmtMinor(personalLedger.userPersonalCashMinor, user?.currency)}</strong></span>
+            {personalLedger.thirdPartyCashHeldMinor > 0 && (
+              <>
+                <span className="ledger-meta-sep">·</span>
+                <span>Third-party held (excluded from net worth): <strong>{fmtMinor(personalLedger.thirdPartyCashHeldMinor, user?.currency)}</strong></span>
+              </>
+            )}
           </div>
         )}
       </section>
@@ -671,7 +1013,7 @@ export default function Dashboard() {
             </div>
             <Link to="/business" className="btn btn--primary btn--small">Open Business Hub</Link>
           </div>
-          <div className="biz-strip__grid">
+          <div className="dash-strip-open">
             <div>
               <span>Business profit</span>
               <b>{fmtMinor(overview.combinedOverview.combined.businessProfit, user?.currency)}</b>
@@ -694,7 +1036,8 @@ export default function Dashboard() {
         </section>
       )}
 
-      <div className="two-col">
+      <p className="dash-section-label">Quick record &amp; forecast</p>
+      <div className="dash-grid-record">
         <section className="panel">
           <div className="panel__head">
             <h2>Add personal transaction</h2>
@@ -714,16 +1057,53 @@ export default function Dashboard() {
         <section className="panel">
           <div className="panel__head" style={{ flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
             <h2 style={{ marginBottom: 0 }}>Spending forecast</h2>
-            {analytics.fc.spent > 0 && (
-              <div className="chart-legend" aria-hidden="true">
-                <span><i className="chart-legend__line" style={{ background: palette.expense }} />Spent</span>
-                <span><i className="chart-legend__line chart-legend__line--dashed" style={{ borderColor: palette.projected }} />Projected</span>
-              </div>
-            )}
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              {analytics.fc.spent > 0 && (
+                <div className="chart-legend" aria-hidden="true">
+                  <span><i className="chart-legend__line" style={{ background: palette.expense }} />Spent</span>
+                  <span><i className="chart-legend__line chart-legend__line--dashed" style={{ borderColor: palette.projected }} />Projected</span>
+                </div>
+              )}
+              {analytics.fc.spent > 0 && (
+                <ShareCardButton
+                  ariaLabel="Share spending forecast card"
+                  onClick={() =>
+                    setShareCard({
+                      eyebrow: "Forecast",
+                      title: "Month-End Spending Forecast",
+                      subtitle: "Blends month-to-date pace with the last 14 days",
+                      workspaceName: "Personal",
+                      periodLabel: nowAnchor.toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+                      metrics: [
+                        { label: "Spent to Date", value: fmt(analytics.fc.spent) },
+                        { label: "Projected Month-End", value: fmt(analytics.fc.projected), tone: "warn" },
+                        { label: "Days Remaining", value: String(analytics.fc.daysLeft) },
+                      ],
+                      chartMode: "line",
+                      seriesLabels: ["Spent", "Projected"],
+                      chartSeries: analytics.fc.series.map((p) => ({
+                        label: `D${p.day}`,
+                        a: p.actual,
+                        b: p.projected,
+                      })),
+                    })
+                  }
+                />
+              )}
+            </div>
           </div>
           {analytics.fc.spent === 0 ? (
-            <EmptyState icon="trend" title="No spending logged this month yet">
-              Add an expense and you'll see where the month is heading.
+            <EmptyState
+              compact
+              icon="trend"
+              title="No spending logged this month yet"
+              action={
+                <button type="button" className="btn btn--ghost btn--small" onClick={() => startPersonalQuickEntry("expense")}>
+                  <Icon name="plus" size={14} /> Log an expense
+                </button>
+              }
+            >
+              Add an expense and you&apos;ll see where the month is heading.
             </EmptyState>
           ) : (
             <div className="chart-wrap">
@@ -789,16 +1169,132 @@ export default function Dashboard() {
         </section>
       </div>
 
-      <div className="two-col two-col--even">
-        <section className="panel"><h2>Financial health</h2><HealthRing health={analytics.health} /></section>
-        <section className="panel"><h2>Insights</h2><InsightList items={analytics.insights} /></section>
+      <p className="dash-section-label">Health &amp; milestones</p>
+      <div className="dash-grid-split">
+        <section className="panel">
+          <div className="panel__head" style={{ marginBottom: 12 }}>
+            <h2 style={{ margin: 0 }}>Financial health</h2>
+            {analytics.health && (
+              <ShareCardButton
+                ariaLabel="Share financial health score card"
+                onClick={() =>
+                  setShareCard({
+                    eyebrow: "Health Score",
+                    title: "Financial Health",
+                    subtitle: `${analytics.health.total}/100 · ${analytics.health.label}`,
+                    workspaceName: "Personal",
+                    periodLabel: nowAnchor.toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+                    metrics: [
+                      {
+                        label: "Overall Score",
+                        value: `${analytics.health.total} / 100`,
+                        tone: analytics.health.total >= 80 ? "pos" : analytics.health.total >= 40 ? "warn" : "neg",
+                      },
+                      { label: "Rating", value: analytics.health.label },
+                    ],
+                    bars: analytics.health.parts.map((p) => ({
+                      label: p.label,
+                      value: `${p.score}/${p.max}`,
+                      pct: Math.round((p.score / p.max) * 100),
+                      color: analytics.health.total >= 80 ? "#22c55e" : analytics.health.total >= 60 ? "#3b82f6" : analytics.health.total >= 40 ? "#f5b800" : "#ef4444",
+                    })),
+                  })
+                }
+              />
+            )}
+          </div>
+          <HealthRing health={analytics.health} />
+        </section>
+        <section className="panel">
+          <div className="panel__head" style={{ marginBottom: 14 }}>
+            <h2 style={{ margin: 0 }}>Progress &amp; Milestones</h2>
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Link to="/savings" className="link-small">Savings Goals</Link>
+              <ShareCardButton
+                compact
+                ariaLabel="Share progress and milestones card"
+                onClick={() =>
+                  setShareCard({
+                    eyebrow: "Progress & Insights",
+                    title: "Progress & Milestones",
+                    subtitle: "Budget discipline, savings goals, and smart insights",
+                    workspaceName: "Personal",
+                    periodLabel: nowAnchor.toLocaleDateString("en-GB", { month: "long", year: "numeric" }),
+                    bars: [
+                      {
+                        label: "Monthly Budget Discipline",
+                        value: bSum && bSum.budgetCount > 0 ? `${bSum.onTrackCount}/${bSum.budgetCount} on track` : "Not configured",
+                        pct: bSum && bSum.budgetCount > 0 ? Math.min(100, bSum.pctConsumedRounded) : 0,
+                        color: bSum?.exceedingCount > 0 ? "#ef4444" : bSum?.approachingCount > 0 ? "#f5b800" : "#22c55e",
+                      },
+                      {
+                        label: "Savings Goal Completion",
+                        value: goalMilestone ? `${goalMilestone.completedCount}/${goalMilestone.count} goals reached` : "No goals yet",
+                        pct: goalMilestone ? goalMilestone.pct : 0,
+                        color: "#22c55e",
+                      },
+                    ],
+                    bullets: (analytics.insights || []).slice(0, 4).map((it) => ({
+                      title: it.title,
+                      detail: it.body,
+                      tone: it.tone,
+                    })),
+                  })
+                }
+              />
+            </div>
+          </div>
+          <div className="milestone-list" style={{ marginBottom: 16 }}>
+            <div className="milestone-row">
+              <div className="milestone-row__head">
+                <strong>Monthly Budget Discipline</strong>
+                <span>
+                  {bSum && bSum.budgetCount > 0
+                    ? `${bSum.onTrackCount}/${bSum.budgetCount} on track (${bSum.pctConsumedRounded}% used)`
+                    : "No limits configured yet"}
+                </span>
+              </div>
+              <div className="milestone-bar">
+                <div
+                  className={`milestone-bar__fill ${bSum?.exceedingCount > 0 ? "milestone-bar__fill--warn" : bSum?.approachingCount > 0 ? "milestone-bar__fill--gold" : "milestone-bar__fill--pos"}`}
+                  style={{ width: `${bSum && bSum.budgetCount > 0 ? Math.min(100, Math.round(bSum.pctConsumed * 100)) : 0}%` }}
+                />
+              </div>
+            </div>
+            <div className="milestone-row">
+              <div className="milestone-row__head">
+                <strong>Savings Goal Completion</strong>
+                <span>
+                  {goalMilestone
+                    ? `${goalMilestone.pct}% (${goalMilestone.completedCount}/${goalMilestone.count} goals reached)`
+                    : "Create your first goal"}
+                </span>
+              </div>
+              <div className="milestone-bar">
+                <div
+                  className="milestone-bar__fill milestone-bar__fill--pos"
+                  style={{ width: `${goalMilestone ? goalMilestone.pct : 0}%` }}
+                />
+              </div>
+            </div>
+          </div>
+          <InsightList items={analytics.insights} />
+        </section>
       </div>
 
       <section className="panel" style={{ marginTop: 24 }}>
         <div className="panel__head"><h2>Recent personal activity</h2><Link to="/transactions" className="link-small">View all</Link></div>
         {txs.length === 0 ? (
-          <EmptyState icon="transactions" title="No transactions yet">
-            Use the quick add box — try “spent 3500 on lunch yesterday”.
+          <EmptyState
+            icon="transactions"
+            title="No transactions yet"
+            action={
+              <button type="button" className="btn btn--primary btn--small" onClick={() => startPersonalQuickEntry("expense")}>
+                <Icon name="plus" size={14} /> Record first entry
+              </button>
+            }
+          >
+            Use the quick add box — try &ldquo;spent 3500 on lunch yesterday&rdquo;.
           </EmptyState>
         ) : (
           <ul className="tx-list">
@@ -806,6 +1302,28 @@ export default function Dashboard() {
           </ul>
         )}
       </section>
+
+      <div className="dash-promo-wrap">
+        <PromoCarousel />
+      </div>
+
+      <InsightShareModal
+        open={Boolean(shareCard)}
+        card={shareCard}
+        onClose={() => setShareCard(null)}
+      />
+
+      {breakdownOpen && (
+        <TransactionBreakdownModal
+          transactions={txs}
+          categories={categories}
+          period={period}
+          periodLabel={overview.periodLabel}
+          scopeLabel={overview.scopeLabel}
+          currency={activeCurrency}
+          onClose={() => setBreakdownOpen(false)}
+        />
+      )}
     </div>
   );
 }

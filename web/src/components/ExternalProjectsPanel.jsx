@@ -8,6 +8,7 @@ import Select from "./Select.jsx";
 import EmptyState from "./EmptyState.jsx";
 import Icon from "./Icon.jsx";
 import { useToast } from "./Toast.jsx";
+import ProjectShareModal from "./ProjectShareModal.jsx";
 
 const CHANNELS = ["Cash", "Bank transfer", "POS", "Mobile wallet", "Other"];
 
@@ -69,6 +70,7 @@ export default function ExternalProjectsPanel() {
 
   const [kindFilter, setKindFilter] = useState("all");
   const [previewAttachment, setPreviewAttachment] = useState(null);
+  const [sharingProject, setSharingProject] = useState(null);
 
   const projectRows = useMemo(() => {
     const now = new Date();
@@ -588,6 +590,13 @@ export default function ExternalProjectsPanel() {
                       >
                         {isThirdParty ? "Log Hold / Disburse" : "Log Expense / Reimburse"}
                       </button>
+                      <button
+                        type="button"
+                        className="btn btn--primary btn--small"
+                        onClick={() => setSharingProject(p)}
+                      >
+                        <Icon name="share" size={14} /> Share &amp; Export
+                      </button>
                       {p.status !== "settled" && (
                         <button
                           type="button"
@@ -681,6 +690,13 @@ export default function ExternalProjectsPanel() {
             )}
           </div>
         </div>
+      )}
+      {sharingProject && (
+        <ProjectShareModal
+          project={sharingProject}
+          entries={sharingProject.entries || []}
+          onClose={() => setSharingProject(null)}
+        />
       )}
     </div>
   );

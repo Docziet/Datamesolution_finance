@@ -1,13 +1,22 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useData } from "../lib/store.jsx";
-import { budgetPeriodReport } from "../../../shared/budgets.js";
+import { usePopup } from "../context/PopupContext.jsx";
+import {
+  budgetPeriodReport,
+  monthKeyOf,
+  scopeBudgets,
+  workspacePeriodStatus,
+} from "../../../shared/budgets.js";
+import { isSystemCategory } from "../../../shared/classification.js";
 import { fmtMinor } from "../../../shared/money.js";
 import StatCard from "../components/StatCard.jsx";
 import SegmentedTabs from "../components/SegmentedTabs.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import Select from "../components/Select.jsx";
+import InlineCategoryModal from "../components/InlineCategoryModal.jsx";
 import Icon from "../components/Icon.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
@@ -16,8 +25,21 @@ import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/Cha
 const kfmt = (v) => compactAxisFmt(v / 100);
 
 export default function Budgets() {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
-  const { categories, transactions, budgets, ready, setBudget, deleteBudget } = useData();
+  const {
+    allCategories,
+    transactions,
+    bizExpenses,
+    allBudgets,
+    budgetPeriods,
+    businesses,
+    ready,
+    setBudget,
+    deleteBudget,
+  } = useData();
+  const { openBudgetWizard, budgetSetup } = usePopup();
   const toast = useToast();
   const palette = useChartPalette();
 
@@ -26,32 +48,86 @@ export default function Budgets() {
   const [year, setYear] = useState(() => nowAnchor.getFullYear());
   const [month, setMonth] = useState(() => nowAnchor.getMonth()); // 0..11
 
+  const initialWs = searchParams.get("ws") || "personal";
+  const [workspaceId, setWorkspaceId] = useState(initialWs);
+
   const [catId, setCatId] = useState("");
   const [limit, setLimit] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [creatingCat, setCreatingCat] = useState(false);
 
-  const cur = user?.currency || "NGN";
+  const workspaceList = useMemo(() => {
+    const base = [{ id: "personal", name: "Personal", currency: user?.currency || "NGN" }];
+    for (const b of businesses || []) {
+      if (b.deleted || b.archived) continue;
+      base.push({ id: b.id, name: b.name, currency: b.currency || user?.currency || "NGN" });
+    }
+    return base;
+  }, [businesses, user?.currency]);
+
+  const effectiveWsId = workspaceList.some((w) => w.id === workspaceId) ? workspaceId : "personal";
+  const activeWs = workspaceList.find((w) => w.id === effectiveWsId) || workspaceList[0];
+
+  // Auto-open monthly setup wizard when deep-linked from Notification Centre (?setup=1)
+  useEffect(() => {
+    if (!ready) return;
+    if (searchParams.get("setup") === "1") {
+      openBudgetWizard(effectiveWsId);
+      const next = new URLSearchParams(searchParams);
+      next.delete("setup");
+      setSearchParams(next, { replace: true });
+    }
+  }, [ready, searchParams, setSearchParams, openBudgetWizard, effectiveWsId]);
+
+  const scopedBudgets = useMemo(
+    () => scopeBudgets(allBudgets, effectiveWsId),
+    [allBudgets, effectiveWsId]
+  );
+
+  const cur = activeWs?.currency || user?.currency || "NGN";
   const mf = (m) => fmtMinor(m, cur);
 
   const report = useMemo(
     () =>
       budgetPeriodReport({
-        budgets,
+        budgets: allBudgets,
         transactions,
-        categories,
+        bizExpenses,
+        categories: allCategories,
+        workspaceId: effectiveWsId,
         mode,
         year,
         month,
         now: nowAnchor,
       }),
-    [budgets, transactions, categories, mode, year, month, nowAnchor]
+    [allBudgets, transactions, bizExpenses, allCategories, effectiveWsId, mode, year, month, nowAnchor]
   );
 
   if (!ready) return <PageSkeleton />;
 
-  const expenseCats = categories.filter((c) => c.type === "expense" && !c.archived);
-  const existingBudget = budgets.find((b) => b.categoryId === catId);
+  const expenseCats = (allCategories || []).filter((c) => {
+    if (c.deleted || c.archived || c.type !== "expense" || isSystemCategory(c)) return false;
+    return (c.businessId || "personal") === effectiveWsId;
+  });
+
+  const existingBudget = scopedBudgets.find((b) => b.categoryId === catId);
+  const currentMonthKey = monthKeyOf(year, month);
+  const periodRecord =
+    mode === "month"
+      ? workspacePeriodStatus(budgetPeriods, effectiveWsId, currentMonthKey)
+      : null;
+
+  function selectWorkspace(id) {
+    setWorkspaceId(id);
+    setCatId("");
+    setLimit("");
+    setError("");
+    const next = new URLSearchParams(searchParams);
+    if (id === "personal") next.delete("ws");
+    else next.set("ws", id);
+    setSearchParams(next, { replace: true });
+  }
 
   function stepPeriod(dir) {
     if (mode === "year") {
@@ -81,11 +157,15 @@ export default function Budgets() {
     setError("");
     setBusy(true);
     try {
-      const name = categories.find((c) => c.id === catId)?.name || "Category";
-      await setBudget(catId, n);
+      const name = allCategories.find((c) => c.id === catId)?.name || "Category";
+      await setBudget(catId, n, effectiveWsId);
       setCatId("");
       setLimit("");
-      toast.success(existingBudget ? `Updated monthly budget for ${name}` : `Budget set for ${name}`);
+      toast.success(
+        existingBudget
+          ? `Updated ${activeWs.name} budget for ${name}`
+          : `Budget set for ${name} (${activeWs.name})`
+      );
     } catch (err) {
       setError(err.message);
     } finally {
@@ -104,10 +184,23 @@ export default function Budgets() {
     <div className="page">
       <div className="page__header">
         <div>
-          <p className="eyebrow">Qualifying expense budgets · {report.periodLabel}</p>
+          <p className="eyebrow">
+            {effectiveWsId === "personal"
+              ? "Personal qualifying expense budgets"
+              : `${activeWs.name} business expense budgets`}{" "}
+            · {report.periodLabel}
+          </p>
           <h1>Budgets</h1>
         </div>
         <div className="coach-toolbar">
+          <button
+            type="button"
+            className="btn btn--primary btn--small"
+            onClick={() => openBudgetWizard(effectiveWsId)}
+          >
+            <Icon name="checkAll" size={15} />
+            {budgetSetup?.needsSetup ? "Monthly Setup Wizard" : "Edit Month Plan"}
+          </button>
           <SegmentedTabs
             label="Budget reporting period"
             value={mode}
@@ -142,6 +235,53 @@ export default function Budgets() {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Workspace Switcher & Monthly Period Status */}
+      <div className="budget-ws-bar">
+        <div className="budget-ws-tabs" role="tablist" aria-label="Workspace budgets">
+          {workspaceList.map((w) => {
+            const count = scopeBudgets(allBudgets, w.id).length;
+            const st = mode === "month" ? workspacePeriodStatus(budgetPeriods, w.id, currentMonthKey) : null;
+            const active = w.id === effectiveWsId;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`mb-ws-chip ${active ? "is-active" : ""} ${st?.status === "completed" ? "is-done" : st?.status === "opted_out" ? "is-skipped" : ""}`}
+                onClick={() => selectWorkspace(w.id)}
+              >
+                <Icon name={w.id === "personal" ? "wallet" : "business"} size={13} />
+                <span>{w.name}</span>
+                <small>{count}</small>
+              </button>
+            );
+          })}
+        </div>
+
+        {mode === "month" && (
+          <div className="budget-period-status">
+            {periodRecord?.status === "completed" ? (
+              <span className="status-text status-text--pos">
+                <Icon name="check" size={13} /> Confirmed for {report.periodLabel}
+              </span>
+            ) : periodRecord?.status === "opted_out" ? (
+              <span className="status-text status-text--muted">
+                Skipped for {report.periodLabel}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--ghost btn--small budget-setup-link"
+                onClick={() => openBudgetWizard(effectiveWsId)}
+              >
+                <Icon name="clock" size={13} /> Setup pending for {report.periodLabel} →
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="stat-grid">
@@ -185,9 +325,11 @@ export default function Budgets() {
 
       <div className="two-col">
         <section className="panel">
-          <h2>{existingBudget ? "Update Monthly Limit" : "Set Category Budget"}</h2>
+          <h2>{existingBudget ? `Update ${activeWs.name} Limit` : `Set ${activeWs.name} Budget`}</h2>
           <p className="muted" style={{ marginTop: 0, marginBottom: 14 }}>
-            Only genuine qualifying expenses count toward limits — transfers, loan repayments, and reversals are excluded automatically.
+            {effectiveWsId === "personal"
+              ? "Only genuine qualifying expenses count toward limits — transfers, loan repayments, and reversals are excluded automatically."
+              : `Tracks active business expenses recorded under ${activeWs.name}. Personal spending never affects business limits.`}
           </p>
           <form className="tx-form" onSubmit={handleSaveBudget}>
             <label>
@@ -197,7 +339,7 @@ export default function Budgets() {
                 onChange={(e) => {
                   const id = e.target.value;
                   setCatId(id);
-                  const prev = budgets.find((b) => b.categoryId === id);
+                  const prev = scopedBudgets.find((b) => b.categoryId === id);
                   if (prev) {
                     const minor = Number.isSafeInteger(prev.monthlyLimitMinor)
                       ? prev.monthlyLimitMinor
@@ -205,6 +347,21 @@ export default function Budgets() {
                     setLimit(String(minor / 100));
                   }
                 }}
+                searchable={expenseCats.length > 5}
+                searchPlaceholder="Search categories…"
+                actions={[
+                  {
+                    label: "Create new category",
+                    icon: "plus",
+                    accent: true,
+                    onClick: () => setCreatingCat(true),
+                  },
+                  {
+                    label: "Manage categories",
+                    icon: "settings",
+                    onClick: () => navigate("/categories"),
+                  },
+                ]}
                 aria-label="Budget category"
               >
                 <option value="">Choose…</option>
@@ -216,7 +373,7 @@ export default function Budgets() {
               </Select>
             </label>
             <label>
-              Monthly limit
+              Monthly limit ({cur})
               <input
                 type="number"
                 step="0.01"
@@ -235,11 +392,13 @@ export default function Budgets() {
 
         <section className="panel">
           <h2>
-            {mode === "year" ? `Annual Category Performance (${year})` : `Category Budgets (${report.periodLabel})`}
+            {mode === "year"
+              ? `${activeWs.name} Annual Performance (${year})`
+              : `${activeWs.name} Budgets (${report.periodLabel})`}
           </h2>
           {items.length === 0 ? (
-            <EmptyState icon="budgets" title="No budgets yet">
-              Set a monthly limit for an expense category on the left to track monthly and yearly spending.
+            <EmptyState icon="budgets" title={`No ${activeWs.name.toLowerCase()} budgets yet`}>
+              Set a monthly limit for an expense category on the left or open the Monthly Setup Wizard to configure all categories at once.
             </EmptyState>
           ) : (
             <ul className="budget-list">
@@ -357,6 +516,17 @@ export default function Budgets() {
           </div>
         </section>
       )}
+      <InlineCategoryModal
+        open={creatingCat}
+        defaultType="expense"
+        lockType
+        businessId={effectiveWsId === "personal" ? null : effectiveWsId}
+        workspaceLabel={activeWs.name}
+        onClose={() => setCreatingCat(false)}
+        onCreated={(created) => {
+          setCatId(created.id);
+        }}
+      />
     </div>
   );
 }

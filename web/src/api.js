@@ -160,4 +160,15 @@ export const api = {
   whatsappUnlink: () => request("/whatsapp/link", { method: "DELETE" }),
   auditLogs: () => request("/audit"),
   addAuditLog: (payload) => request("/audit", { method: "POST", body: payload }),
+  debtsOverview: () => request("/debts/overview"),
+  allocateDebtPayment: (payload) => request("/debts/allocate", { method: "POST", body: payload }),
+  mergeContactsApi: (payload) => request("/contacts/merge", { method: "POST", body: payload }),
+  listShares: (resourceId = "") =>
+    request(resourceId ? `/shares?resourceId=${encodeURIComponent(resourceId)}` : "/shares"),
+  createShare: (payload) => request("/shares", { method: "POST", body: payload }),
+  revokeShare: (token) => request(`/shares/${encodeURIComponent(token)}/revoke`, { method: "POST" }),
+  getBudgetReminders: (monthKey = "") =>
+    request(monthKey ? `/budget-reminders?monthKey=${encodeURIComponent(monthKey)}` : "/budget-reminders"),
+  saveBudgetReminder: (payload) => request("/budget-reminders", { method: "POST", body: payload }),
+  aiRagStatus: () => request("/ai/rag-status"),
 };

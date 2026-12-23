@@ -270,6 +270,12 @@ export default function CustomerProfile() {
         </div>
 
         <div className="coach-toolbar">
+          <Link
+            to={`/contacts/${encodeURIComponent(customer.contactId || `cust:${customer.id}`)}`}
+            className="btn btn--ghost btn--small"
+          >
+            <Icon name="users" size={14} /> Unified Profile
+          </Link>
           <button type="button" className="btn btn--ghost btn--small" onClick={openEditModal}>
             <Icon name="edit" size={14} /> Edit Info
           </button>

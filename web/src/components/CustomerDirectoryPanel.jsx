@@ -279,6 +279,13 @@ export default function CustomerDirectoryPanel({
 
                     <div className="cust-row__actions">
                       <Link
+                        to={`/contacts/${encodeURIComponent(c.contactId || `cust:${c.id}`)}`}
+                        className="btn btn--ghost btn--small"
+                        aria-label={`Open unified contact profile for ${c.name}`}
+                      >
+                        Unified Profile
+                      </Link>
+                      <Link
                         to={`/business/${business.id}/customers/${c.id}`}
                         className="btn btn--ghost btn--small"
                         aria-label={`Open ledger for ${c.name}`}

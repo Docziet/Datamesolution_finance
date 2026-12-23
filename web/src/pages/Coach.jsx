@@ -9,22 +9,25 @@ import { businessData, businessSummary, generalOverview } from "../../../shared/
 import { inPeriod, resolvePeriod } from "../../../shared/periods.js";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
+import InlineSelectorBar from "../components/InlineSelectorBar.jsx";
+import AiShareModal from "../components/AiShareModal.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
+import { formatSingleMessageShare } from "../../../shared/aiExport.js";
 
 const PERSONAL_SUGGESTIONS = [
   "How much did I spend this week?",
+  "How much am I owed?",
+  "How much do I owe?",
   "What's my biggest expense this month?",
-  "Will I overspend this month?",
   "How are my budgets?",
-  "How can I save more?",
   "How is my financial health?",
 ];
 
 const BUSINESS_SUGGESTIONS = [
   "How is business profit compared to cash collected?",
   "Which customers are overdue and how much do they owe?",
-  "What are my top expense categories this month?",
+  "How much am I owed across all workspaces?",
   "Where can I reduce business costs?",
 ];
 
@@ -101,6 +104,7 @@ export default function Coach() {
     goals,
     businesses,
     personalLedger,
+    unifiedDebt,
     tables,
     aiConversations,
     aiMessages,
@@ -114,6 +118,7 @@ export default function Coach() {
   const [aiStatus, setAiStatus] = useState({ enabled: false, liveVoice: false, primaryProvider: "on-device" });
   const [aiUsage, setAiUsage] = useState(null);
   const [geminiInfoOpen, setGeminiInfoOpen] = useState(false);
+  const [shareState, setShareState] = useState(null); // null | { title, workspaceName, messages, singleMessage }
 
   const [workspaceId, setWorkspaceId] = useState("personal");
   const [activeConvId, setActiveConvId] = useState(null);
@@ -155,7 +160,10 @@ export default function Coach() {
     activeConvRef.current = activeConvId;
   }, [activeConvId]);
 
-  const personalData = useMemo(() => ({ txs, categories, budgets, goals }), [txs, categories, budgets, goals]);
+  const personalData = useMemo(
+    () => ({ txs, categories, budgets, goals, unifiedDebt }),
+    [txs, categories, budgets, goals, unifiedDebt]
+  );
 
   const refreshStatusAndUsage = useCallback(() => {
     if (!online) return;
@@ -332,6 +340,22 @@ export default function Coach() {
   function buildWorkspaceContext() {
     const now = new Date();
     const period = resolvePeriod("this_month", now);
+    const debtPositionSummary = unifiedDebt
+      ? {
+          totalOwedToMeMinor: unifiedDebt.totalOwedToMeMinor,
+          totalIOweMinor: unifiedDebt.totalIOweMinor,
+          netDebtPositionMinor: unifiedDebt.netDebtPositionMinor,
+          totalOverdueMinor: unifiedDebt.totalOverdueMinor,
+          topCounterparties: (unifiedDebt.contacts || []).slice(0, 6).map((c) => ({
+            name: c.displayName,
+            owedToMeMinor: c.receivableMinor,
+            iOweMinor: c.payableMinor,
+            overdueMinor: c.totalOverdueMinor,
+            workspaces: c.workspaces,
+          })),
+        }
+      : null;
+
     if (workspaceId === "personal") {
       return {
         workspace: "personal",
@@ -341,6 +365,7 @@ export default function Coach() {
         lentOutstandingMinor: personalLedger.lentOutstandingMinor,
         reimbursementReceivableMinor: personalLedger.reimbursementReceivableMinor,
         thirdPartyCashHeldMinor: personalLedger.thirdPartyCashHeldMinor,
+        debtPosition: debtPositionSummary,
       };
     }
     if (workspaceId === "consolidated") {
@@ -350,6 +375,7 @@ export default function Coach() {
         currency: user.currency,
         personal: ov.personal,
         combined: ov.combined,
+        debtPosition: debtPositionSummary,
         businesses: ov.businesses.map((b) => ({
           name: b.business.name,
           currency: b.business.currency,
@@ -650,10 +676,14 @@ export default function Coach() {
     let reply = null;
     let provider = "on-device";
     let model = null;
+    let ragSources = [];
+    let ragMode = null;
 
     if (online && aiStatus.enabled) {
       try {
         const r = await api.aiChat(q, buildWorkspaceContext(), workspaceId, priorTurns);
+        if (Array.isArray(r?.sources)) ragSources = r.sources;
+        if (r?.retrievalMode) ragMode = r.retrievalMode;
         if (r?.reply) {
           reply = r.reply;
           provider = r.provider || "online";
@@ -688,6 +718,14 @@ export default function Coach() {
       ],
       { workspaceId, titleIfPlaceholder: q }
     );
+    if (ragSources.length > 0) {
+      try {
+        const metaKey = `dm_ai_sources_${assistantCreatedAt}`;
+        sessionStorage.setItem(metaKey, JSON.stringify({ sources: ragSources, mode: ragMode }));
+      } catch {
+        // ignore storage quota
+      }
+    }
     setActiveConvId(savedId || targetConvId);
     setStartedFresh(false);
     setPendingUserMsg(null);
@@ -712,6 +750,25 @@ export default function Coach() {
         <div>
           <p className="eyebrow">Persistent Multi-Turn Assistant</p>
           <h1>AI Coach</h1>
+          <InlineSelectorBar
+            items={[
+              {
+                id: "workspace",
+                icon: "coach",
+                value: workspaceId,
+                disabled: voiceState !== "idle",
+                ariaLabel: "AI Coach workspace",
+                options: [
+                  { value: "personal", label: "Personal finances" },
+                  ...(businesses.length > 0
+                    ? [{ value: "consolidated", label: "Consolidated (All workspaces)" }]
+                    : []),
+                  ...businesses.map((b) => ({ value: b.id, label: b.name })),
+                ],
+                onChange: setWorkspaceId,
+              },
+            ]}
+          />
         </div>
         <div className="coach-toolbar">
           <button
@@ -728,21 +785,6 @@ export default function Coach() {
           >
             <Icon name="plus" size={14} /> New conversation
           </button>
-          <label className="coach-ws-select">
-            <span className="sr-only">Workspace context</span>
-            <Select
-              value={workspaceId}
-              disabled={voiceState !== "idle"}
-              onChange={(e) => setWorkspaceId(e.target.value)}
-              aria-label="AI Coach workspace"
-            >
-              <option value="personal">Personal finances</option>
-              {businesses.length > 0 && <option value="consolidated">Consolidated (All workspaces)</option>}
-              {businesses.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </Select>
-          </label>
           <button
             type="button"
             className={`engine-status engine-status--btn ${online && aiStatus.enabled ? "engine-status--online" : ""}`}
@@ -914,6 +956,32 @@ export default function Coach() {
                     </button>
                     <button
                       type="button"
+                      className="coach-conv-item__act"
+                      aria-label={`Share conversation ${c.title}`}
+                      title="Share or export conversation"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const convMsgs = aiMessages
+                          .filter((m) => m.conversationId === c.id)
+                          .map((m) => ({
+                            id: m.id,
+                            role: m.role,
+                            text: m.content,
+                            engine: engineBadgeLabel(m.provider),
+                            createdAt: m.createdAt,
+                          }));
+                        setShareState({
+                          title: c.title,
+                          workspaceName: workspaceLabel(c.workspaceId),
+                          messages: convMsgs,
+                          singleMessage: null,
+                        });
+                      }}
+                    >
+                      <Icon name="share" size={14} />
+                    </button>
+                    <button
+                      type="button"
                       className="coach-conv-item__del"
                       aria-label={`Delete conversation ${c.title}`}
                       onClick={(e) => handleDeleteConversation(e, c)}
@@ -937,25 +1005,108 @@ export default function Coach() {
                   : `${workspaceLabel(workspaceId)} workspace · Ready for your question`}
               </small>
             </div>
-            {aiUsage && (
-              <button
-                type="button"
-                className="chat__quota-btn"
-                onClick={() => setGeminiInfoOpen(true)}
-              >
-                {aiUsage.monthlyRequests}/{aiUsage.monthlyLimit} monthly cloud queries ({aiUsage.planName})
-              </button>
-            )}
+            <div className="chat__thread-actions">
+              {activeMessages.some((m) => m.id !== "welcome") && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  onClick={() =>
+                    setShareState({
+                      title: activeConversation?.title || "AI Conversation",
+                      workspaceName: workspaceLabel(activeConversation?.workspaceId || workspaceId),
+                      messages: activeMessages,
+                      singleMessage: null,
+                    })
+                  }
+                >
+                  <Icon name="share" size={14} /> Share / Card
+                </button>
+              )}
+              {aiUsage && (
+                <button
+                  type="button"
+                  className="chat__quota-btn"
+                  onClick={() => setGeminiInfoOpen(true)}
+                >
+                  {aiUsage.monthlyRequests}/{aiUsage.monthlyLimit} monthly cloud queries ({aiUsage.planName})
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="chat__log">
             {activeMessages.map((m) => (
               <div key={m.id} className={`bubble bubble--${m.role}`}>
                 <div className="bubble__text">{m.text}</div>
-                {m.role === "assistant" && (
-                  <div className="bubble__engine">
-                    {m.engine === "On-device" ? "⚡ On-device" : `✨ ${m.engine}`}
-                    {m.createdAt ? ` · ${formatConvDateTime(m.createdAt)}` : ""}
+                {m.role === "assistant" && m.createdAt && (() => {
+                  try {
+                    const raw = sessionStorage.getItem(`dm_ai_sources_${m.createdAt}`);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw);
+                    if (!Array.isArray(parsed?.sources) || !parsed.sources.length) return null;
+                    return (
+                      <div className="bubble__sources" aria-label="Answer sources">
+                        {parsed.sources.slice(0, 4).map((src, idx) => (
+                          <span key={idx} className={`rag-src rag-src--${src.kind}`}>
+                            {src.kind === "live_financial" ? "Live DB" : "Doc"}: {src.title}
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  } catch {
+                    return null;
+                  }
+                })()}
+                {m.id !== "welcome" && (
+                  <div className={`bubble__engine ${m.role === "user" ? "bubble__engine--user" : ""}`}>
+                    <span>
+                      {m.role === "assistant"
+                        ? `${m.engine === "On-device" ? "On-device" : m.engine}${m.createdAt ? ` · ${formatConvDateTime(m.createdAt)}` : ""}`
+                        : m.createdAt
+                          ? formatConvDateTime(m.createdAt)
+                          : "You"}
+                    </span>
+                    <span className="bubble__actions">
+                      <button
+                        type="button"
+                        className="bubble__act-btn"
+                        aria-label="Copy message"
+                        title="Copy message"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(
+                              formatSingleMessageShare({
+                                text: m.text,
+                                engine: m.role === "assistant" ? m.engine : "You",
+                                createdAt: m.createdAt,
+                                workspaceName: workspaceLabel(activeConversation?.workspaceId || workspaceId),
+                              })
+                            );
+                            toast.success("Message copied");
+                          } catch {
+                            toast.error("Could not copy message");
+                          }
+                        }}
+                      >
+                        <Icon name="copy" size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="bubble__act-btn"
+                        aria-label="Share message as card or text"
+                        title="Share card or export"
+                        onClick={() =>
+                          setShareState({
+                            title: activeConversation?.title || "AI Coach Insight",
+                            workspaceName: workspaceLabel(activeConversation?.workspaceId || workspaceId),
+                            messages: activeMessages,
+                            singleMessage: m,
+                          })
+                        }
+                      >
+                        <Icon name="share" size={13} />
+                      </button>
+                    </span>
                   </div>
                 )}
               </div>
@@ -978,7 +1129,7 @@ export default function Coach() {
             <button className="btn btn--primary" disabled={busy || !input.trim()}>Send</button>
           </form>
           <p className="muted">
-            Privacy: conversations save privately to your synced ledger. Online Gemini AI receives only a numeric summary of your selected workspace — never raw notes, passwords, or customer private details.
+            Privacy &amp; Grounding: Live financial totals are queried directly from your isolated PostgreSQL account records. Technical &amp; feature questions draw from non-secret app documentation via pgvector semantic search. No passwords, keys, or other users&apos; data are ever accessed.
           </p>
         </section>
       </div>
@@ -1069,6 +1220,14 @@ export default function Coach() {
           </div>
         </div>
       )}
+      <AiShareModal
+        open={Boolean(shareState)}
+        title={shareState?.title || activeConversation?.title || "AI Conversation"}
+        workspaceName={shareState?.workspaceName || workspaceLabel(activeConversation?.workspaceId || workspaceId)}
+        messages={shareState?.messages || activeMessages}
+        singleMessage={shareState?.singleMessage || null}
+        onClose={() => setShareState(null)}
+      />
     </div>
   );
 }

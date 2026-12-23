@@ -11,6 +11,9 @@ import syncRoutes from "./src/routes/sync.ts";
 import aiRoutes from "./src/routes/ai.ts";
 import reportRoutes from "./src/routes/reports.ts";
 import adminRoutes from "./src/routes/admin.ts";
+import debtsRoutes from "./src/routes/debts.ts";
+import sharesRoutes from "./src/routes/shares.ts";
+import budgetRemindersRoutes from "./src/routes/budgetReminders.ts";
 import { auditRouter, billingRouter, whatsappRouter } from "./src/routes/platform.ts";
 import { attachLiveServer } from "./src/routes/live.ts";
 
@@ -57,6 +60,10 @@ app.use("/api/billing", billingRouter);
 app.use("/api/whatsapp", whatsappRouter);
 app.use("/api/audit", auditRouter);
 app.use("/api/admin", adminRoutes);
+app.use("/api/debts", debtsRoutes);
+app.use("/api/contacts", debtsRoutes);
+app.use("/api/shares", sharesRoutes);
+app.use("/api/budget-reminders", budgetRemindersRoutes);
 
 // Backward-compatible mounts
 app.use("/auth", authRoutes);

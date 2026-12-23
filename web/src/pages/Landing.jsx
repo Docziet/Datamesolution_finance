@@ -133,7 +133,7 @@ export default function Landing() {
 
           <div className="landing-nav__actions">
             {!installed && (
-              <button type="button" className="btn btn--ghost btn--small" onClick={triggerInstall}>
+              <button type="button" className="btn btn--ghost btn--small landing-install-btn" onClick={triggerInstall}>
                 <Icon name="download" size={14} /> Install App
               </button>
             )}
@@ -175,12 +175,13 @@ export default function Landing() {
                   <Icon name="download" size={18} /> Download / Install App
                 </button>
               )}
-              {!user && (
-                <Link to="/login" className="btn btn--ghost-dark btn--lg">
-                  Sign in with Google or Email
-                </Link>
-              )}
             </div>
+            {!user && (
+              <p className="landing-hero__signin-row">
+                Already have an account?{" "}
+                <Link to="/login">Sign in with Google or Email →</Link>
+              </p>
+            )}
             <p className="landing-hero__meta">
               Works on Android, iPhone, Tablet &amp; Desktop · Backed by PostgreSQL &amp; Firebase Auth
             </p>
@@ -193,7 +194,7 @@ export default function Landing() {
                   <span className="eyebrow">Consolidated Snapshot</span>
                   <strong>Personal + 2 Active Businesses</strong>
                 </div>
-                <span className="pill pill--ok">Synced</span>
+                <span className="preview-status-text">Synced · Live</span>
               </div>
               <div className="preview-metrics">
                 <div className="preview-metric">
@@ -327,43 +328,64 @@ export default function Landing() {
           </div>
 
           <div className="pricing-grid">
-            {plans.map((p) => {
-              const price = p.customPricing
-                ? "Custom"
-                : p.monthlyNgn === 0
-                  ? "₦0"
-                  : ngn(annual ? p.annualNgn : p.monthlyNgn);
-              return (
-                <article
-                  key={p.code}
-                  className={`plan-card ${p.recommended ? "plan-card--featured" : ""}`}
-                >
+            {plans
+              .filter((p) => !p.customPricing)
+              .map((p) => {
+                const price =
+                  p.monthlyNgn === 0 ? "₦0" : ngn(annual ? p.annualNgn : p.monthlyNgn);
+                return (
+                  <article
+                    key={p.code}
+                    className={`plan-card ${p.recommended ? "plan-card--featured" : ""}`}
+                  >
+                    <div className="plan-card__head">
+                      <h3>{p.name}</h3>
+                      {p.recommended && <span className="plan-card__popular">Most popular</span>}
+                    </div>
+                    <p className="plan-card__audience">{p.audience}</p>
+                    <p className="plan-card__price">
+                      <b>{price}</b>
+                      {p.monthlyNgn > 0 && <span>/{annual ? "year" : "month"}</span>}
+                    </p>
+                    <ul>
+                      {p.highlights.map((h) => (
+                        <li key={h}><Icon name="check" size={14} /> <span>{h}</span></li>
+                      ))}
+                    </ul>
+                    <Link
+                      to={user ? "/settings" : "/register"}
+                      className={`btn btn--block ${p.recommended ? "btn--primary" : "btn--ghost"}`}
+                    >
+                      {user ? "Manage Plan" : "Get Started"}
+                    </Link>
+                  </article>
+                );
+              })}
+          </div>
+
+          {plans
+            .filter((p) => p.customPricing)
+            .map((p) => (
+              <article key={p.code} className="plan-card plan-card--enterprise">
+                <div className="plan-card--enterprise__lead">
                   <div className="plan-card__head">
                     <h3>{p.name}</h3>
-                    {p.recommended && <span className="pill">Most popular</span>}
+                    <span className="plan-card--enterprise__tag">Custom pricing</span>
                   </div>
                   <p className="plan-card__audience">{p.audience}</p>
-                  <p className="plan-card__price">
-                    <b>{price}</b>
-                    {!p.customPricing && p.monthlyNgn > 0 && (
-                      <span>/{annual ? "year" : "month"}</span>
-                    )}
-                  </p>
-                  <ul>
-                    {p.highlights.map((h) => (
-                      <li key={h}><Icon name="check" size={14} /> <span>{h}</span></li>
-                    ))}
-                  </ul>
-                  <Link
-                    to={user ? "/settings" : "/register"}
-                    className={`btn btn--block ${p.recommended ? "btn--primary" : "btn--ghost"}`}
-                  >
-                    {p.customPricing ? "Contact & Configure" : user ? "Manage Plan" : "Get Started"}
+                </div>
+                <ul className="plan-card--enterprise__list">
+                  {p.highlights.map((h) => (
+                    <li key={h}><Icon name="check" size={14} /> <span>{h}</span></li>
+                  ))}
+                </ul>
+                <div className="plan-card--enterprise__cta">
+                  <Link to={user ? "/settings" : "/register"} className="btn btn--ghost">
+                    Contact &amp; Configure
                   </Link>
-                </article>
-              );
-            })}
-          </div>
+                </div>
+              </article>
+            ))}
         </section>
 
         <section id="faq" className="landing-section landing-section--tinted">

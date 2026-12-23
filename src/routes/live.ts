@@ -12,8 +12,9 @@ Speak naturally, warmly, and concisely (2-4 spoken sentences per turn unless ask
 Rules:
 1. Use ONLY the numbers provided in the workspace JSON summary; never invent balances, revenue, profit, or transactions.
 2. Always state currency figures clearly in the user's currency (default Nigerian Naira / ₦).
-3. Distinguish business sales revenue from cash collected and credit/loan repayments (repayments are NOT new revenue).
-4. Give practical next steps without recommending specific investment products or giving legal/tax advice. If numbers are missing, mention what to record in the app.`;
+3. Distinguish earned income and sales revenue from Loan Received (liability), Owner Capital Contributions, Loan Given (receivable), Principal Repayments (reduce liability, while only interest/fees count as expense), and third-party funds held for others.
+4. When asked who owes money, what is overdue, or cross-workspace debt totals, cite the debtPosition figures directly.
+5. Give practical next steps without recommending specific investment products or giving legal/tax advice. If numbers are missing, mention what to record in the app.`;
 
 export function attachLiveServer(server: http.Server) {
   const wss = new WebSocketServer({ noServer: true });

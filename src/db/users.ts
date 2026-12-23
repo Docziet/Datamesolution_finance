@@ -60,21 +60,26 @@ async function seedDefaultsForUser(userId: number) {
 
   if (Number(catCount) === 0) {
     const now = Date.now();
-    await db.insert(categories).values(
-      DEFAULT_CATEGORIES.map((c, idx) => ({
-        id: randomUUID(),
-        userId,
-        businessId: null,
-        name: c.name,
-        type: c.type,
-        color: c.color,
-        icon: c.icon,
-        archived: 0,
-        updatedAt: now,
-        syncedAt: now + idx,
-        deleted: 0,
-      }))
-    );
+    await db
+      .insert(categories)
+      .values(
+        DEFAULT_CATEGORIES.map((c, idx) => ({
+          id: randomUUID(),
+          userId,
+          businessId: null,
+          name: c.name.trim(),
+          type: c.type,
+          color: c.color,
+          icon: c.icon,
+          isSystem: 0,
+          systemKey: null,
+          archived: 0,
+          updatedAt: now,
+          syncedAt: now + idx,
+          deleted: 0,
+        }))
+      )
+      .onConflictDoNothing();
   }
 
   await db

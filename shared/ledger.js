@@ -3,6 +3,11 @@
 import { diffDays, inPeriod } from "./periods.js";
 import { sumMinor } from "./money.js";
 import { newReference } from "./ops.js";
+import {
+  isOperatingExpenseClassification,
+  isOperatingIncomeClassification,
+  resolveTxClassification,
+} from "./classification.js";
 
 const rid = () => globalThis.crypto.randomUUID();
 const isInt = Number.isSafeInteger;
@@ -54,6 +59,22 @@ export function allocatePersonalRepayments(ob, repayments) {
     .sort((a, b) => new Date(a.date) - new Date(b.date) || String(a.id).localeCompare(b.id));
 
   return rows.map((r) => {
+    if (Number.isSafeInteger(r.principalMinor)) {
+      const principalPart = Math.min(Math.max(0, r.principalMinor), principalLeft);
+      principalLeft -= principalPart;
+      const rawInt = Math.max(0, r.interestMinor ?? 0);
+      const rawFee = Math.max(0, r.feeMinor ?? 0);
+      interestLeft = Math.max(0, interestLeft - Math.min(rawInt, interestLeft));
+      feeLeft = Math.max(0, feeLeft - Math.min(rawFee, feeLeft));
+      const allocatedSum = principalPart + rawInt + rawFee;
+      return {
+        repayment: r,
+        principalPart,
+        interestPart: rawInt,
+        feePart: rawFee,
+        unallocated: Math.max(0, r.amountMinor - allocatedSum),
+      };
+    }
     const principalPart = Math.min(r.amountMinor, principalLeft);
     principalLeft -= principalPart;
     const interestPart = Math.min(r.amountMinor - principalPart, interestLeft);
@@ -85,8 +106,19 @@ export function personalObligationState(ob, repayments, now = new Date()) {
   const interestMinor = personalInterestOf(ob);
   const feeMinor = ob.feeMinor || 0;
   const totalDueMinor = ob.principalMinor + interestMinor + feeMinor;
-  const outstandingMinor = ob.cancelledAt ? 0 : Math.max(0, totalDueMinor - repaidMinor);
   const daysToDue = diffDays(now, ob.dueDate);
+
+  const principalPaidMinor = sumMinor(alloc, "principalPart");
+  const interestPaidMinor = sumMinor(alloc, "interestPart");
+  const feePaidMinor = sumMinor(alloc, "feePart");
+  const chargesPaidMinor = interestPaidMinor + feePaidMinor + sumMinor(alloc, "unallocated");
+
+  const principalOutstandingMinor = ob.cancelledAt ? 0 : Math.max(0, ob.principalMinor - principalPaidMinor);
+  const interestOutstandingMinor = ob.cancelledAt ? 0 : Math.max(0, interestMinor - interestPaidMinor);
+  const feeOutstandingMinor = ob.cancelledAt ? 0 : Math.max(0, feeMinor - feePaidMinor);
+  const outstandingMinor = ob.cancelledAt
+    ? 0
+    : principalOutstandingMinor + interestOutstandingMinor + feeOutstandingMinor;
 
   let status = "upcoming";
   if (ob.cancelledAt) status = "cancelled";
@@ -94,11 +126,6 @@ export function personalObligationState(ob, repayments, now = new Date()) {
   else if (daysToDue < 0) status = "overdue";
   else if (daysToDue === 0) status = "due_today";
   else if (repaidMinor > 0) status = "partially_paid";
-
-  const principalPaidMinor = sumMinor(alloc, "principalPart");
-  const interestPaidMinor = sumMinor(alloc, "interestPart");
-  const feePaidMinor = sumMinor(alloc, "feePart");
-  const chargesPaidMinor = interestPaidMinor + feePaidMinor + sumMinor(alloc, "unallocated");
 
   return {
     ...ob,
@@ -111,9 +138,9 @@ export function personalObligationState(ob, repayments, now = new Date()) {
     interestPaidMinor,
     feePaidMinor,
     chargesPaidMinor,
-    principalOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, ob.principalMinor - principalPaidMinor),
-    interestOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, interestMinor - interestPaidMinor),
-    feeOutstandingMinor: ob.cancelledAt ? 0 : Math.max(0, feeMinor - feePaidMinor),
+    principalOutstandingMinor,
+    interestOutstandingMinor,
+    feeOutstandingMinor,
     status,
     label: PERSONAL_OBLIGATION_LABELS[status],
     partial: repaidMinor > 0 && outstandingMinor > 0,
@@ -166,6 +193,8 @@ export function buildPersonalObligation(input, { now = new Date() } = {}) {
         table: "personal_obligations",
         record: stamp({
           id: input.id || rid(),
+          contactId: input.contactId || null,
+          workspaceId: input.workspaceId || "personal",
           kind: input.kind,
           counterparty,
           phone: (input.phone || "").trim() || null,
@@ -176,6 +205,8 @@ export function buildPersonalObligation(input, { now = new Date() } = {}) {
           feeMinor,
           issuedDate,
           dueDate,
+          remindersEnabled: input.remindersEnabled === false || input.remindersEnabled === 0 ? 0 : 1,
+          optOut: input.optOut ? 1 : 0,
           notes: (input.notes || "").trim() || null,
           cancelledAt: null,
           cancelReason: null,
@@ -198,7 +229,33 @@ export function buildPersonalRepayment(input, { obligations, repayments, now = n
 
   const st = personalObligationState(ob, repayments, now);
   if (st.outstandingMinor === 0) return fail("This balance is already fully settled.");
-  if (input.amountMinor > st.outstandingMinor) {
+
+  const hasExplicitSplit = isInt(input.principalMinor);
+  let principalMinor = null;
+  let interestMinor = 0;
+  let feeMinor = 0;
+  let afterOutstandingMinor = st.outstandingMinor - input.amountMinor;
+
+  if (hasExplicitSplit) {
+    principalMinor = input.principalMinor;
+    interestMinor = input.interestMinor == null ? 0 : input.interestMinor;
+    feeMinor = input.feeMinor == null ? 0 : input.feeMinor;
+    if (!isInt(principalMinor) || !isInt(interestMinor) || !isInt(feeMinor) || principalMinor < 0 || interestMinor < 0 || feeMinor < 0) {
+      return fail("Principal, interest, and fee amounts must be zero or positive.");
+    }
+    if (principalMinor + interestMinor + feeMinor !== input.amountMinor) {
+      return fail("Principal + interest + fees must equal the total repayment amount.");
+    }
+    if (principalMinor > st.principalOutstandingMinor) {
+      return fail(`Principal repayment cannot exceed the remaining principal (${st.principalOutstandingMinor / 100}).`);
+    }
+    afterOutstandingMinor = Math.max(
+      0,
+      st.principalOutstandingMinor - principalMinor +
+        Math.max(0, st.interestOutstandingMinor - Math.min(interestMinor, st.interestOutstandingMinor)) +
+        Math.max(0, st.feeOutstandingMinor - Math.min(feeMinor, st.feeOutstandingMinor))
+    );
+  } else if (input.amountMinor > st.outstandingMinor) {
     return fail(`Repayment cannot exceed the outstanding balance (${st.outstandingMinor / 100}).`);
   }
 
@@ -210,7 +267,7 @@ export function buildPersonalRepayment(input, { obligations, repayments, now = n
   return {
     ok: true,
     before: st,
-    afterOutstandingMinor: st.outstandingMinor - input.amountMinor,
+    afterOutstandingMinor,
     records: [
       {
         table: "personal_repayments",
@@ -218,6 +275,10 @@ export function buildPersonalRepayment(input, { obligations, repayments, now = n
           id: input.id || rid(),
           obligationId: ob.id,
           amountMinor: input.amountMinor,
+          principalMinor,
+          interestMinor,
+          feeMinor,
+          allocationGroupId: input.allocationGroupId || null,
           date,
           channel: input.channel || null,
           reference: ref,
@@ -491,6 +552,7 @@ export function buildProjectEntryReversal(entryId, { entries, now = new Date() }
 
 export function personalLedgerSummary({
   transactions = [],
+  categories = [],
   personalObligations = [],
   personalRepayments = [],
   externalProjects = [],
@@ -500,16 +562,34 @@ export function personalLedgerSummary({
   now = new Date(),
 }) {
   const inP = (d) => (!period ? true : inPeriod(d, period));
-  const effTx = effectiveTransactions(transactions);
-  const sumTx = (type, filterPeriod) =>
+  const catMap = new Map(live(categories).map((c) => [c.id, c]));
+  const effTx = effectiveTransactions(transactions).filter(
+    (t) => (t.workspaceId || "personal") === "personal"
+  );
+
+  const sumTx = (predicate, filterPeriod) =>
     effTx
-      .filter((t) => t.type === type && (filterPeriod ? inP(t.date) : true))
+      .filter((t) => predicate(t) && (filterPeriod ? inP(t.date) : true))
       .reduce((acc, t) => acc + txMinor(t), 0);
 
-  const incomeMinor = sumTx("income", true);
-  const ordinaryExpenseMinor = sumTx("expense", true);
-  const savingsAllocatedMinor = sumTx("savings", true);
+  const isOpInc = (t) =>
+    t.type === "income" && isOperatingIncomeClassification(resolveTxClassification(t, catMap));
+  const isOpExp = (t) =>
+    t.type === "expense" && isOperatingExpenseClassification(resolveTxClassification(t, catMap));
+  const isFinIn = (t) =>
+    t.type === "income" && !isOperatingIncomeClassification(resolveTxClassification(t, catMap)) && !t.obligationId;
+  const isFinOut = (t) =>
+    t.type === "expense" && !isOperatingExpenseClassification(resolveTxClassification(t, catMap)) && !t.obligationId;
+
+  const incomeMinor = sumTx(isOpInc, true);
+  const ordinaryExpenseMinor = sumTx(isOpExp, true);
+  const savingsAllocatedMinor = sumTx((t) => t.type === "savings", true);
   const netCashFlowMinor = incomeMinor - ordinaryExpenseMinor;
+
+  const financingInPeriodMinor = sumTx(isFinIn, true);
+  const financingOutPeriodMinor = sumTx(isFinOut, true);
+  const financingInAllMinor = sumTx(isFinIn, false);
+  const financingOutAllMinor = sumTx(isFinOut, false);
 
   const liveTr = live(transfers);
   const transfersInMinor = sumMinor(liveTr.filter((t) => t.toWorkspace === "personal" && inP(t.date)));
@@ -517,7 +597,11 @@ export function personalLedgerSummary({
   const allTransfersInMinor = sumMinor(liveTr.filter((t) => t.toWorkspace === "personal"));
   const allTransfersOutMinor = sumMinor(liveTr.filter((t) => t.fromWorkspace === "personal"));
 
-  const obStates = live(personalObligations).map((o) => personalObligationState(o, personalRepayments, now));
+  // Only personal-scoped obligations belong to personal ledger (business borrowings live on business workspace)
+  const scopedPersonalObs = live(personalObligations).filter(
+    (o) => (o.workspaceId || "personal") === "personal"
+  );
+  const obStates = scopedPersonalObs.map((o) => personalObligationState(o, personalRepayments, now));
   const activeBorrowed = obStates.filter((o) => o.kind === "borrowed" && o.status !== "cancelled");
   const activeLent = obStates.filter((o) => o.kind === "lent" && o.status !== "cancelled");
 
@@ -598,11 +682,13 @@ export function personalLedgerSummary({
   const reimbursementOverdueMinor = sumMinor(projStates, "overdueReimbursementMinor");
   const nonReimbursableProjectCostMinor = sumMinor(projStates, "nonReimbursableMinor");
   const thirdPartyHeldBalanceMinor = sumMinor(projStates, "heldBalanceMinor");
-  const earmarkedSavingsAllTimeMinor = sumTx("savings", false);
+  const earmarkedSavingsAllTimeMinor = sumTx((t) => t.type === "savings", false);
 
   const userPersonalCashMinor =
-    sumTx("income", false) -
-    sumTx("expense", false) +
+    sumTx(isOpInc, false) -
+    sumTx(isOpExp, false) +
+    financingInAllMinor -
+    financingOutAllMinor +
     allTransfersInMinor -
     allTransfersOutMinor +
     borrowedAllMinor -
@@ -618,6 +704,8 @@ export function personalLedgerSummary({
     savingsAllocatedMinor,
     earmarkedSavingsAllTimeMinor,
     netCashFlowMinor,
+    financingInPeriodMinor,
+    financingOutPeriodMinor,
     transfersInMinor,
     transfersOutMinor,
     allTransfersInMinor,

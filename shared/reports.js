@@ -6,11 +6,17 @@ import {
   calculateFinancialPosition,
 } from "./business.js";
 import {
+  allocatePersonalRepayments,
   effectiveProjectEntries,
   effectiveTransactions,
   personalLedgerSummary,
   txMinor,
 } from "./ledger.js";
+import {
+  isOperatingExpenseClassification,
+  isOperatingIncomeClassification,
+  resolveTxClassification,
+} from "./classification.js";
 import { sumMinor } from "./money.js";
 import {
   addDays,
@@ -154,7 +160,7 @@ function buildAccountBreakdown({
           cashMinor: isRecOnly ? 0 : s.cashPosition,
           receivableMinor: s.outstanding.totalMinor,
           overdueMinor: s.overdue.minor,
-          liabilityMinor: 0,
+          liabilityMinor: isRecOnly ? 0 : (s.liabilities?.borrowedOutstandingMinor || 0),
           heldThirdPartyMinor: 0,
           transfersInMinor: trIn,
           transfersOutMinor: trOut,
@@ -287,7 +293,7 @@ export function buildAllAccountsReport({
     scope === "all" && !groups.personal
       ? []
       : scope === "personal" || scope === "all"
-        ? effectiveTransactions(transactions)
+        ? effectiveTransactions(transactions).filter((t) => (t.workspaceId || "personal") === "personal")
         : [];
   const scopedPersObligations = (tables.personal_obligations || []).filter((o) => {
     if (o.deleted) return false;
@@ -310,6 +316,7 @@ export function buildAllAccountsReport({
 
   const pl = personalLedgerSummary({
     transactions: effPersTx,
+    categories: tables.categories || categories || [],
     personalObligations:
       scope === "businesses" || selectedBizId || scope === "external_projects" || scope === "reimbursements" || scope === "third_party"
         ? []
@@ -371,6 +378,8 @@ export function buildAllAccountsReport({
   let bizCreditReceivableMinor = 0;
   let bizLoanReceivableMinor = 0;
   let bizOverdueMinor = 0;
+  let bizBorrowedLiabilityMinor = 0;
+  let bizBorrowedOverdueMinor = 0;
 
   for (const b of targetBizList) {
     const s = businessSummary(businessData(tables, b), period, { now });
@@ -383,6 +392,8 @@ export function buildAllAccountsReport({
     bizCreditReceivableMinor += s.outstanding.creditMinor;
     bizLoanReceivableMinor += s.outstanding.loansMinor;
     bizOverdueMinor += s.overdue.minor;
+    bizBorrowedLiabilityMinor += s.liabilities?.borrowedOutstandingMinor || 0;
+    bizBorrowedOverdueMinor += s.liabilities?.borrowedOverdueMinor || 0;
   }
 
   // If scope === "receivables", pull business credit/loan receivables even though business operating P&L isn't shown
@@ -409,6 +420,7 @@ export function buildAllAccountsReport({
   const prev = previousPeriod(period);
   const prevPl = personalLedgerSummary({
     transactions: effPersTx,
+    categories: tables.categories || categories || [],
     personalObligations: [],
     personalRepayments: [],
     externalProjects: [],
@@ -474,7 +486,11 @@ export function buildAllAccountsReport({
 
   if (includePersIncomeExp) {
     for (const t of effPersTx) {
-      if (t.type === "expense" && inPeriod(t.date, period)) {
+      if (
+        t.type === "expense" &&
+        isOperatingExpenseClassification(resolveTxClassification(t, allCatsLookup)) &&
+        inPeriod(t.date, period)
+      ) {
         addCatExpense(t.categoryId, "Uncategorised", "#94A3B8", txMinor(t));
       }
     }
@@ -484,6 +500,14 @@ export function buildAllAccountsReport({
     for (const e of bd.expenses) {
       if (inPeriod(e.date, period)) {
         addCatExpense(e.categoryId, "Business Expense", "#393185", e.amountMinor || 0);
+      }
+    }
+    for (const ob of bd.borrowedObligations || []) {
+      if (ob.kind !== "borrowed" || ob.cancelledAt) continue;
+      for (const a of allocatePersonalRepayments(ob, bd.personalRepayments || [])) {
+        if (!inPeriod(a.repayment.date, period)) continue;
+        const charge = a.interestPart + a.feePart + a.unallocated;
+        if (charge > 0) addCatExpense("interest_charges", "Interest & Loan Fees", "#D97706", charge);
       }
     }
   }
@@ -515,8 +539,9 @@ export function buildAllAccountsReport({
     if (includePersIncomeExp) {
       for (const t of effPersTx) {
         if (!inB(t.date)) continue;
-        if (t.type === "income") bInc += txMinor(t);
-        else if (t.type === "expense") bExp += txMinor(t);
+        const cls = resolveTxClassification(t, allCatsLookup);
+        if (t.type === "income" && isOperatingIncomeClassification(cls)) bInc += txMinor(t);
+        else if (t.type === "expense" && isOperatingExpenseClassification(cls)) bExp += txMinor(t);
       }
     }
     for (const biz of targetBizList) {
@@ -526,6 +551,12 @@ export function buildAllAccountsReport({
       }
       for (const e of bd.expenses) {
         if (inB(e.date)) bExp += e.amountMinor || 0;
+      }
+      for (const ob of bd.borrowedObligations || []) {
+        if (ob.kind !== "borrowed" || ob.cancelledAt) continue;
+        for (const a of allocatePersonalRepayments(ob, bd.personalRepayments || [])) {
+          if (inB(a.repayment.date)) bExp += a.interestPart + a.feePart + a.unallocated;
+        }
       }
     }
     return {
@@ -543,7 +574,11 @@ export function buildAllAccountsReport({
   const biggestExpenses = [];
   if (includePersIncomeExp) {
     for (const t of effPersTx) {
-      if (t.type === "expense" && inPeriod(t.date, period)) {
+      if (
+        t.type === "expense" &&
+        isOperatingExpenseClassification(resolveTxClassification(t, allCatsLookup)) &&
+        inPeriod(t.date, period)
+      ) {
         const catName = allCatsLookup.get(t.categoryId)?.name || "Personal Expense";
         biggestExpenses.push({
           id: t.id,
@@ -602,12 +637,15 @@ export function buildAllAccountsReport({
   const totalReceivablesMinor =
     customerReceivablesMinor + personalLendingReceivableMinor + reimbursementsReceivableMinor;
 
-  const totalLiabilitiesMinor =
+  const personalLiabilitiesMinor =
     scope === "all" || scope === "personal" || scope === "borrowing"
       ? scope === "all" && !groups.borrowing
         ? 0
         : pl.borrowedOutstandingMinor
       : 0;
+  const includeBizLiab = scope === "all" ? groups.businesses : scope === "businesses" || Boolean(selectedBiz);
+  const businessLiabilitiesMinor = includeBizLiab ? bizBorrowedLiabilityMinor : 0;
+  const totalLiabilitiesMinor = personalLiabilitiesMinor + businessLiabilitiesMinor;
 
   const totalAssetsMinor = totalOwnCashMinor + totalReceivablesMinor;
   const netWorthMinor = totalAssetsMinor - totalLiabilitiesMinor;
@@ -719,7 +757,7 @@ export function buildAllAccountsReport({
       totalReceivablesMinor,
       totalAssetsMinor,
       borrowedLiabilityMinor: totalLiabilitiesMinor,
-      borrowedOverdueMinor: pl.borrowedOverdueMinor,
+      borrowedOverdueMinor: pl.borrowedOverdueMinor + (includeBizLiab ? bizBorrowedOverdueMinor : 0),
       totalLiabilitiesMinor,
       thirdPartyFundsLiabilityMinor: thirdPartyCashHeldMinor,
       netWorthMinor,
