@@ -10,13 +10,12 @@ import TxRow from "../components/TxRow.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
-import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import PersonalObligationsPanel from "../components/PersonalObligationsPanel.jsx";
 import ExternalProjectsPanel from "../components/ExternalProjectsPanel.jsx";
 import PersonalAuditPanel from "../components/PersonalAuditPanel.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
-import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
 import { exportReportToPdf, exportRowsToCsv, exportRowsToExcel } from "../lib/exportUtils.js";
 
 const VALID_TABS = ["ledger", "obligations", "projects", "audit"];
@@ -235,28 +234,67 @@ export default function Transactions() {
           <h1>Ledger</h1>
         </div>
         {tab === "ledger" && (
-          <ResponsiveActionBar
-            align="right"
-            actions={[
-              { id: "pdf", label: "Export PDF", shortLabel: "PDF", icon: "reports", variant: "primary", disabled: !rows.length, onClick: exportPdf },
-              { id: "excel", label: "Export Excel", shortLabel: "Excel", icon: "download", variant: "secondary", disabled: !rows.length, onClick: exportExcel },
-              { id: "csv", label: `Export CSV (${rows.length})`, shortLabel: `CSV (${rows.length})`, icon: "download", variant: "ghost", disabled: !rows.length, onClick: exportCSV },
+          <SectionHubPopup
+            compact
+            hideActiveState
+            eyebrow="Ledger exports"
+            title="Export Personal Ledger"
+            triggerLabel="Export"
+            triggerIcon="download"
+            triggerVariant="secondary"
+            items={[
+              { id: "pdf", label: "Export PDF", description: `Formatted statement for ${rows.length} record${rows.length === 1 ? "" : "s"}`, icon: "reports", tone: "repayment", disabled: !rows.length, onClick: exportPdf },
+              { id: "excel", label: "Export Excel", description: "Spreadsheet with summary & line items", icon: "download", tone: "income", disabled: !rows.length, onClick: exportExcel },
+              { id: "csv", label: "Export CSV", count: rows.length, description: "Raw rows for external tools or backups", icon: "download", tone: "transfer", disabled: !rows.length, onClick: exportCSV },
             ]}
           />
         )}
       </div>
 
       <div style={{ marginBottom: 22 }}>
-        <SegmentedTabs
-          label="Personal ledger sections"
-          value={tab}
-          onChange={setTab}
-          maxMobileVisible={3}
-          options={[
-            ["ledger", `Personal Ledger (${transactions.length})`, "Ledger"],
-            ["obligations", `Borrowing & Lending (${personalObligations.length})`, "Loans"],
-            ["projects", `Projects & Held Funds (${externalProjects.length})`, "Projects"],
-            ["audit", "Audit Trail", "Audit"],
+        <SectionHubPopup
+          eyebrow="Ledger section"
+          title="Open Ledger Section"
+          triggerLabel="Switch / Record"
+          triggerIcon="sliders"
+          triggerVariant="primary"
+          activeId={tab}
+          items={[
+            {
+              id: "ledger",
+              label: "Personal Ledger",
+              count: transactions.length,
+              description: "Record income, expenses, savings & transfers",
+              icon: "transactions",
+              tone: "income",
+              onClick: () => setTab("ledger"),
+            },
+            {
+              id: "obligations",
+              label: "Borrowing & Lending",
+              count: personalObligations.length,
+              description: "Track loans given, borrowed & repayments",
+              icon: "credit",
+              tone: "loan",
+              onClick: () => setTab("obligations"),
+            },
+            {
+              id: "projects",
+              label: "Projects, Vows & Held Funds",
+              count: externalProjects.length,
+              description: "Third-party funds, church pledges & vows",
+              icon: "shield",
+              tone: "held",
+              onClick: () => setTab("projects"),
+            },
+            {
+              id: "audit",
+              label: "Audit Trail",
+              description: "Review complete history & reversal entries",
+              icon: "clock",
+              tone: "transfer",
+              onClick: () => setTab("audit"),
+            },
           ]}
         />
       </div>

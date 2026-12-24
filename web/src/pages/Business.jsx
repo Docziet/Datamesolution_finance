@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -21,7 +21,7 @@ import { buildReminderPreview, mailLink, validateRenderedReminder, waLink } from
 import { isSystemCategory } from "../../../shared/classification.js";
 import { inputDateToISO, toInputDate } from "../lib/dates.js";
 import StatCard from "../components/StatCard.jsx";
-import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import CustomerDirectoryPanel from "../components/CustomerDirectoryPanel.jsx";
 import BusinessProfileTemplates from "../components/BusinessProfileTemplates.jsx";
 import EmptyState from "../components/EmptyState.jsx";
@@ -54,6 +54,7 @@ export default function Business() {
     recordSale,
     cancelSale,
     recordBizExpense,
+    deleteBusinessExpense,
     recordRecurringDue,
     recordLoan,
     recordRepayment,
@@ -181,6 +182,17 @@ export default function Business() {
   const [loanBusy, setLoanBusy] = useState(false);
   const [repayBusyId, setRepayBusyId] = useState(null);
   const [creatingCat, setCreatingCat] = useState(false);
+  const [confirmDeleteExpense, setConfirmDeleteExpense] = useState(null);
+  const [deleteExpBusy, setDeleteExpBusy] = useState(false);
+
+  useEffect(() => {
+    if (!confirmDeleteExpense) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape" && !deleteExpBusy) setConfirmDeleteExpense(null);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmDeleteExpense, deleteExpBusy]);
 
   const periodOptions = useMemo(() => {
     const dates = [
@@ -816,18 +828,66 @@ export default function Business() {
       {!showConsolidated && bizView && (
         <>
           <div style={{ marginBottom: 20 }}>
-            <SegmentedTabs
-              label="Business modules"
-              value={tab}
-              onChange={setTab}
-              maxMobileVisible={3}
-              options={[
-                ["overview", "Overview", "Overview"],
-                ["sales", `Sales (${bizView.salesRows.length})`, "Sales"],
-                ["expenses", `Expenses (${bizView.expenseRows.length})`, "Expenses"],
-                ["customers", `Customers (${bizView.custRows.length})`, "Customers"],
-                ["credit", `Credit & Loans (${bizView.obRows.length})`, "Credit"],
-                ["profile", "Profile & Templates", "Profile"],
+            <SectionHubPopup
+              eyebrow="Business workspace"
+              title={activeBusiness?.name || "Business Modules"}
+              triggerLabel="Switch / Record"
+              triggerIcon="business"
+              triggerVariant="primary"
+              activeId={tab}
+              items={[
+                {
+                  id: "overview",
+                  label: "Overview",
+                  description: "Profit, revenue trends & overdue snapshot",
+                  icon: "dashboard",
+                  tone: "transfer",
+                  onClick: () => setTab("overview"),
+                },
+                {
+                  id: "sales",
+                  label: "Sales",
+                  count: bizView.salesRows.length,
+                  description: "Record cash or credit sales & receipts",
+                  icon: "arrowDown",
+                  tone: "income",
+                  onClick: () => setTab("sales"),
+                },
+                {
+                  id: "expenses",
+                  label: "Expenses",
+                  count: bizView.expenseRows.length,
+                  description: "Log operating costs & supplier bills",
+                  icon: "arrowUp",
+                  tone: "expense",
+                  onClick: () => setTab("expenses"),
+                },
+                {
+                  id: "customers",
+                  label: "Customers",
+                  count: bizView.custRows.length,
+                  description: "Directory, statements & payment reminders",
+                  icon: "users",
+                  tone: "loan",
+                  onClick: () => setTab("customers"),
+                },
+                {
+                  id: "credit",
+                  label: "Credit & Loans",
+                  count: bizView.obRows.length,
+                  description: "Collect receivables & settle business loans",
+                  icon: "credit",
+                  tone: "savings",
+                  onClick: () => setTab("credit"),
+                },
+                {
+                  id: "profile",
+                  label: "Profile & Templates",
+                  description: "Business details, currency & message templates",
+                  icon: "settings",
+                  tone: "held",
+                  onClick: () => setTab("profile"),
+                },
               ]}
             />
           </div>
@@ -922,24 +982,63 @@ export default function Business() {
                   {bizView.summary.byChannel.length === 0 ? (
                     <EmptyState icon="credit" title="No payments collected yet">Record a sale or repayment to see channel totals.</EmptyState>
                   ) : (
-                    <ul className="highlights">
+                    <ul className="aging-list">
                       {bizView.summary.byChannel.map((c) => (
-                        <li key={c.channel}>
-                          <span>{c.channel} ({c.count})</span>
-                          <b>{mf(c.amountMinor)} <small>{c.pct}%</small></b>
+                        <li key={c.channel} className="aging-row">
+                          <div className="aging-row__top">
+                            <span>{c.channel} ({c.count})</span>
+                            <b>{mf(c.amountMinor)} <small>{c.pct}%</small></b>
+                          </div>
+                          <div className="aging-track" aria-hidden="true">
+                            <div
+                              className="aging-fill aging-fill--channel"
+                              style={{ width: `${Math.max(4, Math.min(100, Number(c.pct) || 0))}%` }}
+                            />
+                          </div>
                         </li>
                       ))}
                     </ul>
                   )}
                   <h3 className="subhead">Credit &amp; Loan Aging</h3>
-                  <ul className="highlights">
-                    {bizView.aging.map((b) => (
-                      <li key={b.id}>
-                        <span>{b.label} ({b.count})</span>
-                        <b>{mf(b.minor)}</b>
-                      </li>
-                    ))}
-                  </ul>
+                  {(() => {
+                    const totalAging = bizView.aging.reduce((acc, b) => acc + Math.max(0, b.minor || 0), 0);
+                    return (
+                      <ul className="aging-list">
+                        {bizView.aging.map((b, idx) => {
+                          const pct = totalAging > 0 ? Math.round((Math.max(0, b.minor || 0) / totalAging) * 100) : 0;
+                          const labelLower = String(b.label || "").toLowerCase();
+                          const fillTone =
+                            labelLower.includes("60+") || labelLower.includes("90")
+                              ? "d90"
+                              : labelLower.includes("31") || labelLower.includes("60")
+                                ? "d60"
+                                : labelLower.includes("1–") || labelLower.includes("1-") || labelLower.includes("30")
+                                  ? "d30"
+                                  : idx === 0
+                                    ? "current"
+                                    : idx === 1
+                                      ? "d30"
+                                      : idx === 2
+                                        ? "d60"
+                                        : "d90";
+                          return (
+                            <li key={b.id} className="aging-row">
+                              <div className="aging-row__top">
+                                <span>{b.label} ({b.count})</span>
+                                <b>{mf(b.minor)}{totalAging > 0 ? <small>{pct}%</small> : null}</b>
+                              </div>
+                              <div className="aging-track" aria-hidden="true">
+                                <div
+                                  className={`aging-fill aging-fill--${fillTone}`}
+                                  style={{ width: `${b.minor > 0 ? Math.max(4, pct) : 0}%` }}
+                                />
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    );
+                  })()}
                 </section>
               </div>
             </>
@@ -1131,11 +1230,20 @@ export default function Business() {
                 ) : (
                   <ul className="ledger-list">
                     {bizView.salesRows.map((s) => (
-                      <li key={s.id} className="ledger-row">
-                        <div>
+                      <li
+                        key={s.id}
+                        className={`ledger-row ledger-row--styled ${s.status === "cancelled" ? "ledger-row--cancelled" : s.status === "paid" ? "ledger-row--income" : "ledger-row--loan"}`}
+                      >
+                        <span
+                          className={`tx-avatar tx-avatar--${s.status === "cancelled" ? "transfer" : s.status === "paid" ? "income" : "loan"}`}
+                          aria-hidden="true"
+                        >
+                          <Icon name={s.status === "paid" ? "arrowDown" : s.status === "cancelled" ? "x" : "credit"} size={17} stroke={2.1} />
+                        </span>
+                        <div className="ledger-row__main">
                           <strong>{s.title}</strong>
                           <span className="muted-text">
-                            {new Date(s.date).toLocaleDateString()} · Qty {s.quantity} · {s.reference}
+                            {new Date(s.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · Qty {s.quantity} · {s.reference}
                             {s.customerId && (
                               <>
                                 {" · "}
@@ -1284,17 +1392,28 @@ export default function Business() {
                 ) : (
                   <ul className="ledger-list">
                     {bizView.expenseRows.map((ex) => (
-                      <li key={ex.id} className="ledger-row">
-                        <div>
+                      <li key={ex.id} className="ledger-row ledger-row--styled ledger-row--expense">
+                        <span className="tx-avatar tx-avatar--expense" aria-hidden="true">
+                          <Icon name="arrowUp" size={17} stroke={2.1} />
+                        </span>
+                        <div className="ledger-row__main">
                           <strong>{ex.title}</strong>
                           <span className="muted-text">
-                            {new Date(ex.date).toLocaleDateString()} · {ex.channel || "Cash"}
+                            {new Date(ex.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · {ex.channel || "Cash"}
                             {ex.supplier ? ` · ${ex.supplier}` : ""}
                             {ex.recurring && ex.recurring !== "none" ? ` · Repeats ${ex.recurring}` : ""}
                           </span>
                         </div>
                         <div className="ledger-row__right">
                           <b className="text-neg">-{mf(ex.amountMinor)}</b>
+                          <button
+                            type="button"
+                            className="btn btn--ghost btn--small btn--danger"
+                            onClick={() => setConfirmDeleteExpense(ex)}
+                            aria-label={`Delete ${ex.title}`}
+                          >
+                            <Icon name="trash" size={13} /> Delete
+                          </button>
                         </div>
                       </li>
                     ))}
@@ -1453,7 +1572,10 @@ export default function Business() {
                 ) : (
                   <div className="ob-list">
                     {bizView.obRows.map((ob) => (
-                      <article key={ob.id} className="ob-card">
+                      <article
+                        key={ob.id}
+                        className={`ob-card ${ob.status === "overdue" ? "ob-card--overdue" : ob.status === "paid" ? "ob-card--paid" : ob.kind === "cash_loan" ? "ob-card--loan" : "ob-card--credit"}`}
+                      >
                         <div className="ob-card__head">
                           <div>
                             <strong>
@@ -1537,14 +1659,22 @@ export default function Business() {
 
                         {ob.payments.length > 0 && (
                           <div className="ob-payments">
-                            {ob.payments.map((p) => (
-                              <div key={p.id} className="ob-payment-row">
-                                <span>
-                                  {new Date(p.date).toLocaleDateString()} · {p.channel || "Cash"} · {p.reference}
-                                  {p.reversalOf ? " (Reversal)" : ""}
-                                </span>
-                                <div className="ob-payment-row__right">
-                                  <b>{mf(p.amountMinor)}</b>
+                            {ob.payments.map((p) => {
+                              const isRev = Boolean(p.reversalOf) || ob.payments.some((x) => x.reversalOf === p.id);
+                              return (
+                                <div key={p.id} className={`ob-payment-row ob-payment-row--income${isRev ? " ob-payment-row--reversed" : ""}`}>
+                                  <span className={`tx-avatar tx-avatar--sm tx-avatar--${isRev ? "transfer" : "income"}`} aria-hidden="true">
+                                    <Icon name="check" size={14} stroke={2.2} />
+                                  </span>
+                                  <div className="ob-payment-row__main">
+                                    <strong>Payment received</strong>
+                                    <span className="ob-payment-row__meta">
+                                      {new Date(p.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · {p.channel || "Cash"} · {p.reference}
+                                      {p.reversalOf ? " · Reversal entry" : isRev ? " · Reversed" : ""}
+                                    </span>
+                                  </div>
+                                  <div className="ob-payment-row__right">
+                                    <b className="tabular-nums">+{mf(p.amountMinor)}</b>
                                   {!p.reversalOf && !ob.payments.some((x) => x.reversalOf === p.id) && (
                                     <button
                                       type="button"
@@ -1561,9 +1691,10 @@ export default function Business() {
                                       Reverse
                                     </button>
                                   )}
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </article>
@@ -1750,13 +1881,22 @@ export default function Business() {
                             )}
                             {st.repayments?.length > 0 && (
                               <div className="ob-payments">
-                                {st.repayments.map((rp) => (
-                                  <div key={rp.id} className="ob-payment-row">
-                                    <span>
-                                      {new Date(rp.date).toLocaleDateString()} · {rp.channel || "Transfer"} · {rp.reference}
-                                    </span>
-                                    <div className="ob-payment-row__right">
-                                      <b>{mf(rp.amountMinor)}</b>
+                                {st.repayments.map((rp) => {
+                                  const isRev = Boolean(rp.reversalOf) || st.repayments.some((x) => x.reversalOf === rp.id);
+                                  return (
+                                    <div key={rp.id} className={`ob-payment-row ob-payment-row--repayment${isRev ? " ob-payment-row--reversed" : ""}`}>
+                                      <span className={`tx-avatar tx-avatar--sm tx-avatar--${isRev ? "transfer" : "repayment"}`} aria-hidden="true">
+                                        <Icon name="check" size={14} stroke={2.2} />
+                                      </span>
+                                      <div className="ob-payment-row__main">
+                                        <strong>Split repayment</strong>
+                                        <span className="ob-payment-row__meta">
+                                          {new Date(rp.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · {rp.channel || "Transfer"} · {rp.reference}
+                                          {rp.reversalOf ? " · Reversal entry" : isRev ? " · Reversed" : ""}
+                                        </span>
+                                      </div>
+                                      <div className="ob-payment-row__right">
+                                        <b className="tabular-nums">{mf(rp.amountMinor)}</b>
                                       {!rp.reversalOf && !st.repayments.some((x) => x.reversalOf === rp.id) && (
                                         <button
                                           type="button"
@@ -1773,9 +1913,10 @@ export default function Business() {
                                           Reverse
                                         </button>
                                       )}
+                                      </div>
                                     </div>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             )}
                           </article>
@@ -1950,6 +2091,70 @@ export default function Business() {
           setECatId(created.id);
         }}
       />
+      {confirmDeleteExpense && activeBusiness && (
+        <div
+          className="modal-backdrop modal-backdrop--sheet-mobile"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete business expense"
+          onClick={() => !deleteExpBusy && setConfirmDeleteExpense(null)}
+        >
+          <div className="modal-card modal-card--compact" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">{activeBusiness.name} · Business expense</p>
+                <h2 style={{ margin: 0 }}>Delete &ldquo;{confirmDeleteExpense.title}&rdquo;?</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                aria-label="Close delete confirmation"
+                disabled={deleteExpBusy}
+                onClick={() => setConfirmDeleteExpense(null)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <p className="modal-card__lead">
+              Amount: <b>-{mf(confirmDeleteExpense.amountMinor)}</b> on{" "}
+              {new Date(confirmDeleteExpense.date).toLocaleDateString()}. This removes the expense from{" "}
+              {activeBusiness.name} and updates your totals across all synced devices.
+            </p>
+            <div className="modal-card__foot">
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={deleteExpBusy}
+                onClick={() => setConfirmDeleteExpense(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger-solid"
+                disabled={deleteExpBusy}
+                onClick={async () => {
+                  if (deleteExpBusy) return;
+                  setDeleteExpBusy(true);
+                  try {
+                    const target = confirmDeleteExpense;
+                    await deleteBusinessExpense(activeBusiness, target.id);
+                    setConfirmDeleteExpense(null);
+                    toast.success(`Deleted expense "${target.title}"`);
+                  } catch (err) {
+                    toast.error(err.message || "Could not delete expense.");
+                  } finally {
+                    setDeleteExpBusy(false);
+                  }
+                }}
+              >
+                <Icon name="trash" size={14} />
+                {deleteExpBusy ? "Deleting..." : "Delete expense"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

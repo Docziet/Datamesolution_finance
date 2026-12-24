@@ -4,7 +4,7 @@ import { api } from "../api.js";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useToast } from "../components/Toast.jsx";
 import StatCard from "../components/StatCard.jsx";
-import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import Icon from "../components/Icon.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
@@ -260,14 +260,40 @@ export default function Admin() {
       </div>
 
       <div style={{ marginBottom: 20 }}>
-        <SegmentedTabs
-          label="Admin sections"
-          value={tab}
-          onChange={setTab}
-          options={[
-            ["payments", `Manual Approvals (${metrics.pendingManualPayments})`],
-            ["users", `Users & Password Reset (${usersList.length})`],
-            ["analytics", "Plans & Audit Trail"],
+        <SectionHubPopup
+          eyebrow="Admin console"
+          title="Admin Sections"
+          triggerLabel="Admin Sections"
+          triggerIcon="shield"
+          triggerVariant="primary"
+          activeId={tab}
+          items={[
+            {
+              id: "payments",
+              label: "Manual Approvals",
+              count: metrics.pendingManualPayments,
+              description: "Review bank transfers & activate plans",
+              icon: "credit",
+              tone: metrics.pendingManualPayments > 0 ? "savings" : "income",
+              onClick: () => setTab("payments"),
+            },
+            {
+              id: "users",
+              label: "Users & Password Reset",
+              count: usersList.length,
+              description: "Manage accounts, roles & password resets",
+              icon: "users",
+              tone: "loan",
+              onClick: () => setTab("users"),
+            },
+            {
+              id: "analytics",
+              label: "Plans & Audit Trail",
+              description: "Subscription mix & platform history",
+              icon: "reports",
+              tone: "transfer",
+              onClick: () => setTab("analytics"),
+            },
           ]}
         />
       </div>

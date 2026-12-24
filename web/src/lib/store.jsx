@@ -575,12 +575,18 @@ export function DataProvider({ children }) {
         const res = buildExternalProject(input);
         if (!res.ok) throw new Error(res.error);
         const rec = res.records[0].record;
+        const kindLabel =
+          rec.kind === "vow_fund"
+            ? "vow / pledge fund"
+            : rec.kind === "third_party_fund"
+              ? "third-party fund"
+              : "external project";
         await commitBatch(res.records, {
           workspaceId: "external",
           action: "external_project.created",
           entityType: "external_project",
           entityId: rec.id,
-          summary: `Created ${rec.kind === "third_party_fund" ? "third-party fund" : "external project"} "${rec.name}" (${rec.sponsor})`,
+          summary: `Created ${kindLabel} "${rec.name}" (${rec.sponsor})`,
         });
         return rec;
       },
@@ -617,6 +623,168 @@ export function DataProvider({ children }) {
           summary: rec.notes || `Reversed project entry ${entryId}`,
         });
         return rec;
+      },
+      async recordVowWithOptionalPayment(input) {
+        const pledgeRes = buildProjectEntry(
+          {
+            projectId: input.projectId,
+            entryKind: "vow_pledged",
+            description: input.name,
+            amountMinor: input.pledgeMinor,
+            date: input.date,
+            dueDate: input.dueDate || null,
+            phone: input.phone || "",
+            notes: input.notes || "",
+            channel: input.channel || "Cash",
+          },
+          {
+            projects: tables.external_projects,
+            entries: tables.project_entries,
+          }
+        );
+        if (!pledgeRes.ok) throw new Error(pledgeRes.error);
+        const pledgeRec = pledgeRes.records[0].record;
+        const allRecords = [...pledgeRes.records];
+
+        const initialPaidMinor = Number(input.initialPaidMinor) || 0;
+        if (initialPaidMinor > 0) {
+          if (initialPaidMinor > input.pledgeMinor) {
+            throw new Error("Initial payment cannot exceed the pledged vow amount.");
+          }
+          const payRes = buildProjectEntry(
+            {
+              projectId: input.projectId,
+              entryKind: "vow_payment",
+              pledgeId: pledgeRec.id,
+              description: input.name,
+              amountMinor: initialPaidMinor,
+              date: input.date,
+              channel: input.channel || "Cash",
+              notes: initialPaidMinor === input.pledgeMinor ? "Paid in full" : "Initial part payment",
+            },
+            {
+              projects: tables.external_projects,
+              entries: [...tables.project_entries, pledgeRec],
+            }
+          );
+          if (!payRes.ok) throw new Error(payRes.error);
+          allRecords.push(...payRes.records);
+        }
+
+        await commitBatch(allRecords, {
+          workspaceId: "external",
+          action: initialPaidMinor > 0 ? "vow_pledge_and_payment.recorded" : "vow_pledge.recorded",
+          entityType: "project_entry",
+          entityId: pledgeRec.id,
+          summary: `Recorded vow for "${pledgeRec.description}"${initialPaidMinor > 0 ? " with initial payment" : ""}`,
+        });
+        return pledgeRec;
+      },
+      async deleteExternalProject(projectId) {
+        const prevProj = await get("external_projects", projectId);
+        if (!prevProj) return { deletedEntries: 0 };
+        const now = Date.now();
+        const childEntries = tables.project_entries.filter((e) => e.projectId === projectId);
+        let deletedEntries = 0;
+        for (let i = 0; i < childEntries.length; i++) {
+          const prevEntry = await get("project_entries", childEntries[i].id);
+          if (prevEntry && !prevEntry.deleted) {
+            await put("project_entries", {
+              ...prevEntry,
+              deleted: 1,
+              updatedAt: Math.max(now + i, (prevEntry.updatedAt || 0) + 1),
+              dirty: 1,
+            });
+            deletedEntries += 1;
+          }
+        }
+        await put("external_projects", {
+          ...prevProj,
+          deleted: 1,
+          updatedAt: Math.max(now + childEntries.length + 1, (prevProj.updatedAt || 0) + 1),
+          dirty: 1,
+        });
+        await reload();
+        requestSync();
+        const kindLabel =
+          prevProj.kind === "vow_fund"
+            ? "vow / pledge fund"
+            : prevProj.kind === "third_party_fund"
+              ? "third-party held fund"
+              : "external project";
+        recordAudit(
+          "external",
+          "external_project.deleted",
+          "external_project",
+          projectId,
+          `Deleted ${kindLabel} "${prevProj.name}" and ${deletedEntries} linked entr${deletedEntries === 1 ? "y" : "ies"}`
+        );
+        return { deletedEntries };
+      },
+      async deleteProjectEntry(entryId) {
+        const prevEntry = await get("project_entries", entryId);
+        if (!prevEntry) return { deletedCount: 0 };
+        const now = Date.now();
+        const linkedReversals = tables.project_entries.filter((e) => e.reversalOf === entryId);
+        let deletedCount = 0;
+        for (let i = 0; i < linkedReversals.length; i++) {
+          const prevRev = await get("project_entries", linkedReversals[i].id);
+          if (prevRev && !prevRev.deleted) {
+            await put("project_entries", {
+              ...prevRev,
+              deleted: 1,
+              updatedAt: Math.max(now + i, (prevRev.updatedAt || 0) + 1),
+              dirty: 1,
+            });
+            deletedCount += 1;
+          }
+        }
+        await put("project_entries", {
+          ...prevEntry,
+          deleted: 1,
+          updatedAt: Math.max(now + linkedReversals.length + 1, (prevEntry.updatedAt || 0) + 1),
+          dirty: 1,
+        });
+        deletedCount += 1;
+        await reload();
+        requestSync();
+        recordAudit(
+          "external",
+          "project_entry.deleted",
+          "project_entry",
+          entryId,
+          `Deleted project entry "${prevEntry.description || prevEntry.reference}"`
+        );
+        return { deletedCount };
+      },
+      async renameVowGroup(oldName, newName) {
+        const norm = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+        const targetKey = norm(oldName);
+        const cleanNew = String(newName || "").trim();
+        if (!targetKey) throw new Error("Choose a group or church to rename.");
+        if (!cleanNew) throw new Error("Enter a valid group or church name.");
+        const matching = tables.external_projects.filter(
+          (p) => !p.deleted && p.kind === "vow_fund" && norm(p.sponsor) === targetKey
+        );
+        if (matching.length === 0) return { updatedCount: 0 };
+        const now = Date.now();
+        const records = matching.map((p, idx) => ({
+          table: "external_projects",
+          record: {
+            ...p,
+            sponsor: cleanNew,
+            updatedAt: Math.max(now + idx, (p.updatedAt || 0) + 1),
+            deleted: 0,
+          },
+        }));
+        await commitBatch(records, {
+          workspaceId: "external",
+          action: "vow_group.renamed",
+          entityType: "external_project",
+          entityId: matching[0].id,
+          summary: `Renamed vow group "${oldName}" to "${cleanNew}" (${matching.length} fund${matching.length === 1 ? "" : "s"})`,
+        });
+        return { updatedCount: matching.length };
       },
 
       // --- Business workspaces & accounting operations ---
@@ -782,6 +950,18 @@ export function DataProvider({ children }) {
           summary: `Recorded business expense "${rec.title}"`,
         });
         return rec;
+      },
+      async deleteBusinessExpense(business, expenseId) {
+        const prev = await get("biz_expenses", expenseId);
+        if (!prev) return;
+        await remove("biz_expenses", expenseId);
+        recordAudit(
+          business.id,
+          "expense.deleted",
+          "biz_expense",
+          expenseId,
+          `Deleted business expense "${prev.title || expenseId}"`
+        );
       },
 
       async recordRecurringDue(business, due) {

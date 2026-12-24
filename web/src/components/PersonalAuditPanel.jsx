@@ -107,15 +107,18 @@ export default function PersonalAuditPanel() {
         ) : (
           <ul className="ledger-list">
             {localEvents.map((ev) => (
-              <li key={ev.id} className="ledger-row">
-                <div>
+              <li key={ev.id} className="ledger-row ledger-row--styled ledger-row--expense">
+                <span className="tx-avatar tx-avatar--sm tx-avatar--expense" aria-hidden="true">
+                  <Icon name="alert" size={14} stroke={2.1} />
+                </span>
+                <div className="ledger-row__main">
                   <strong>{ev.kind}</strong>
                   <span className="muted-text">
-                    {new Date(ev.date).toLocaleDateString()} · {ev.scope} · {ev.summary}
+                    {new Date(ev.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · {ev.scope} · {ev.summary}
                   </span>
                 </div>
                 <div className="ledger-row__right">
-                  <b>{fmtMinor(ev.amountMinor, cur)}</b>
+                  <b className="tabular-nums">{fmtMinor(ev.amountMinor, cur)}</b>
                 </div>
               </li>
             ))}
@@ -135,8 +138,11 @@ export default function PersonalAuditPanel() {
         ) : (
           <ul className="ledger-list">
             {serverLogs.map((log) => (
-              <li key={log.id} className="ledger-row">
-                <div>
+              <li key={log.id} className="ledger-row ledger-row--styled ledger-row--repayment">
+                <span className="tx-avatar tx-avatar--sm tx-avatar--repayment" aria-hidden="true">
+                  <Icon name="shield" size={14} stroke={2.1} />
+                </span>
+                <div className="ledger-row__main">
                   <strong>{log.summary}</strong>
                   <span className="muted-text">
                     {new Date(log.createdAt).toLocaleString()} · {log.workspaceId} · {log.action}

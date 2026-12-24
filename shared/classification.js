@@ -92,6 +92,22 @@ export const CLASSIFICATION_META = {
     direction: "asset_settlement",
     description: "Someone repaying money they owed you. Settles a receivable — not new revenue.",
   },
+  opening_balance: {
+    key: "opening_balance",
+    label: "Opening Balance",
+    txType: "income",
+    affectsPnl: false,
+    direction: "equity_inflow",
+    description: "Starting cash and bank balance when you began tracking. Never inflates income or budgets.",
+  },
+  balance_adjustment: {
+    key: "balance_adjustment",
+    label: "Balance Adjustment",
+    txType: "expense",
+    affectsPnl: false,
+    direction: "equity_adjustment",
+    description: "Downward reconciliation to match real bank/cash balances. Never inflates expenses or budgets.",
+  },
 };
 
 export const SYSTEM_CATEGORY_DEFS = [
@@ -166,11 +182,13 @@ const NON_OPERATING_INFLOW_CLASSES = new Set([
   "owner_capital",
   "financing_inflow",
   "receivable_collection",
+  "opening_balance",
 ]);
 
 const NON_OPERATING_OUTFLOW_CLASSES = new Set([
   "loan_given",
   "principal_repayment",
+  "balance_adjustment",
 ]);
 
 export function resolveTxClassification(tx, categoryLookup = null) {

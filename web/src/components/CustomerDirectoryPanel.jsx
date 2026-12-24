@@ -232,8 +232,20 @@ export default function CustomerDirectoryPanel({
                     : c.outstandingMinor > 0
                       ? "Balance open"
                       : "Settled";
+                const tone = c.overdueMinor > 0 ? "overdue" : c.outstandingMinor > 0 ? "owing" : "clear";
+                const avatarTone = tone === "overdue" ? "expense" : tone === "owing" ? "loan" : "income";
+                const initials =
+                  String(c.name || "?")
+                    .trim()
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || "")
+                    .join("") || "?";
                 return (
-                  <article key={c.id} className="cust-row">
+                  <article key={c.id} className={`cust-row cust-row--${tone}`}>
+                    <span className={`tx-avatar tx-avatar--${avatarTone}`} aria-hidden="true">
+                      {initials}
+                    </span>
                     <div className="cust-row__main">
                       <div className="cust-row__title">
                         <Link

@@ -33,14 +33,13 @@ import {
 import StatCard from "../components/StatCard.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import PeriodPicker from "../components/PeriodPicker.jsx";
-import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import InlineSelectorBar from "../components/InlineSelectorBar.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
 import InsightShareModal, { ShareCardButton } from "../components/InsightShareModal.jsx";
-import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
 import { exportReportToPdf, exportRowsToExcel } from "../lib/exportUtils.js";
 
 const TITLES = {
@@ -307,12 +306,19 @@ export default function Reports() {
     toast.success(`Exported ${report.scopeLabel} report to PDF`);
   }
 
-  const reportActions = [
-    { id: "customize", label: customizeOpen ? "Hide filters" : "Customize", shortLabel: customizeOpen ? "Filters" : "Filter", icon: "sliders", onClick: () => setCustomizeOpen((v) => !v), variant: customizeOpen ? "primary" : "ghost" },
-    { id: "pdf", label: "Export PDF", shortLabel: "PDF", icon: "download", onClick: exportReportPdf, variant: "ghost" },
-    { id: "excel", label: "Export Excel", shortLabel: "Excel", icon: "download", onClick: exportReportExcel, variant: "ghost" },
-    { id: "csv", label: "Export CSV", shortLabel: "CSV", icon: "download", onClick: exportReport, variant: "ghost" },
-    { id: "print", label: "Print", shortLabel: "Print", icon: "print", onClick: () => window.print(), variant: "ghost" },
+  const reportActionItems = [
+    { id: "customize", label: customizeOpen ? "Hide Filters" : "Customize Filters", description: "Toggle report sections & account groups", icon: "sliders", tone: "transfer", onClick: () => setCustomizeOpen((v) => !v) },
+    { id: "pdf", label: "Export PDF", description: "Formatted financial statement", icon: "reports", tone: "repayment", onClick: exportReportPdf },
+    { id: "excel", label: "Export Excel", description: "Multi-row workbook with summary totals", icon: "download", tone: "income", onClick: exportReportExcel },
+    { id: "csv", label: "Export CSV", description: "Raw tabular report for spreadsheets", icon: "download", tone: "loan", onClick: exportReport },
+    { id: "print", label: "Print Report", description: "Send clean view to printer or PDF", icon: "print", tone: "held", onClick: () => window.print() },
+  ];
+
+  const reportViewItems = [
+    { id: "week", label: "Weekly", description: "7-day breakdown & cash flow trend", icon: "calendar", tone: "income", onClick: () => setView("week") },
+    { id: "month", label: "Monthly", description: "Full month statement & comparisons", icon: "calendar", tone: "repayment", onClick: () => setView("month") },
+    { id: "year", label: "Yearly", description: "Annual performance & category mix", icon: "calendar", tone: "savings", onClick: () => setView("year") },
+    { id: "range", label: "Custom / Presets", description: "Pick any date range or saved preset", icon: "sliders", tone: "transfer", onClick: () => setView("range") },
   ];
 
   const workspaceName = (ws) => {
@@ -347,17 +353,15 @@ export default function Reports() {
           />
         </div>
         <div className="report-header-actions no-print">
-          <SegmentedTabs
-            label="Report cadence"
-            value={view}
-            onChange={setView}
-            maxMobileVisible={3}
-            options={[
-              ["week", "Weekly", "Week"],
-              ["month", "Monthly", "Month"],
-              ["year", "Yearly", "Year"],
-              ["range", "Custom / Presets", "Custom"],
-            ]}
+          <SectionHubPopup
+            compact
+            eyebrow="Report cadence"
+            title="Choose Report View"
+            triggerLabel="Report View"
+            triggerIcon="calendar"
+            triggerVariant="primary"
+            activeId={view}
+            items={reportViewItems}
           />
         </div>
       </div>
@@ -370,7 +374,17 @@ export default function Reports() {
             <span className="week-nav__label">{period.label}</span>
             <button type="button" className="btn btn--ghost btn--small" onClick={() => shift(1)}>Next →</button>
           </div>
-          <ResponsiveActionBar actions={reportActions} align="right" className="week-nav__actions" />
+          <SectionHubPopup
+            compact
+            hideActiveState
+            eyebrow="Report tools"
+            title="Export & Filters"
+            triggerLabel="Export & Filters"
+            triggerIcon="download"
+            triggerVariant="secondary"
+            items={reportActionItems}
+            className="week-nav__actions"
+          />
         </div>
       ) : (
         <div className="panel period-panel no-print" style={{ marginBottom: 16 }}>
@@ -380,7 +394,17 @@ export default function Reports() {
               {period.label}
               {!period.isAllTime ? ` · ${period.days} day${period.days === 1 ? "" : "s"}` : ""}
             </span>
-            <ResponsiveActionBar actions={reportActions} align="right" className="week-nav__actions" />
+            <SectionHubPopup
+              compact
+              hideActiveState
+              eyebrow="Report tools"
+              title="Export & Filters"
+              triggerLabel="Export & Filters"
+              triggerIcon="download"
+              triggerVariant="secondary"
+              items={reportActionItems}
+              className="week-nav__actions"
+            />
           </div>
         </div>
       )}
@@ -764,7 +788,7 @@ export default function Reports() {
           ) : (
             <ul className="ledger-list">
               {report.transfers.items.map((t) => (
-                <li key={t.id} className="ledger-row">
+                <li key={t.id} className="ledger-row ledger-row--transfer">
                   <div>
                     <strong>{workspaceName(t.fromWorkspace)} → {workspaceName(t.toWorkspace)}</strong>
                     <span className="muted-text">

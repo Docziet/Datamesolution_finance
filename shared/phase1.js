@@ -5,6 +5,7 @@
 // - Transaction Breakdown & deterministic real-data insights
 
 import { fmtMinor } from "./money.js";
+import { parseVowNote } from "./ledger.js";
 import { inPeriod, previousPeriod } from "./periods.js";
 
 export const DEFAULT_PROJECT_PRIVACY = {
@@ -23,7 +24,8 @@ export const DEFAULT_PROJECT_PRIVACY = {
  */
 export function buildProjectSharePayload(project, entries = [], privacyInput = {}, currency = "NGN") {
   const privacy = { ...DEFAULT_PROJECT_PRIVACY, ...(privacyInput || {}) };
-  const isThirdParty = project.kind === "third_party_fund";
+  const isVowFund = project.kind === "vow_fund";
+  const isThirdParty = project.kind === "third_party_fund" || isVowFund;
   const safeEntries = (entries || []).filter((e) => e && !e.deleted);
 
   const dates = [
@@ -44,6 +46,10 @@ export function buildProjectSharePayload(project, entries = [], privacyInput = {
       summary.totalHeldInMinor = Number(project.totalHeldInMinor) || 0;
       summary.totalDisbursedMinor = Number(project.totalDisbursedMinor) || 0;
       summary.heldBalanceMinor = Number(project.heldBalanceMinor) || 0;
+      if (isVowFund) {
+        summary.totalPledgedMinor = Number(project.totalPledgedMinor) || 0;
+        summary.outstandingPledgeMinor = Number(project.outstandingPledgeMinor) || 0;
+      }
     } else {
       summary.totalExpensePaidMinor = Number(project.totalExpensePaidMinor) || 0;
       summary.totalExpectedReimbursementMinor = Number(project.totalExpectedReimbursementMinor) || 0;
@@ -64,7 +70,7 @@ export function buildProjectSharePayload(project, entries = [], privacyInput = {
           amountMinor: privacy.includeAmounts ? Number(e.amountMinor) || 0 : null,
           channel: e.channel || null,
           reference: privacy.includeReferences ? e.reference || null : null,
-          notes: privacy.includeNotes ? String(e.notes || "").slice(0, 240) : null,
+          notes: privacy.includeNotes ? parseVowNote(e.notes).text.slice(0, 240) || null : null,
           isReversal: Boolean(e.reversalOf),
         }))
     : [];
@@ -72,7 +78,11 @@ export function buildProjectSharePayload(project, entries = [], privacyInput = {
   return {
     resourceType: isThirdParty ? "held_fund" : "external_project",
     name: String(project.name || "Untitled").slice(0, 100),
-    kindLabel: isThirdParty ? "Third-Party Held Fund" : "External Project",
+    kindLabel: isVowFund
+      ? "Vow / Pledge Fund"
+      : isThirdParty
+        ? "Third-Party Held Fund"
+        : "External Project",
     currency: project.currency || currency || "NGN",
     sponsor: privacy.includeSponsor ? String(project.sponsor || "").slice(0, 100) : null,
     status: privacy.includeStatus

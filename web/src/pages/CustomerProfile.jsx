@@ -554,7 +554,20 @@ export default function CustomerProfile() {
         ) : (
           <ul className="ledger-list">
             {ledger.map((item) => (
-              <li key={item.id} className="ledger-row">
+              <li
+                key={item.id}
+                className={`ledger-row ledger-row--${
+                  item.status === "overdue"
+                    ? "overdue"
+                    : item.type === "repayment" || item.type === "payment"
+                      ? "repayment"
+                      : item.type === "loan" || item.type === "cash_loan"
+                        ? "loan"
+                        : item.type === "sale" || item.type === "purchase" || item.type === "credit_sale"
+                          ? "income"
+                          : "transfer"
+                }`}
+              >
                 <div>
                   <strong>{item.description}</strong>
                   <span className="ledger-meta-line">

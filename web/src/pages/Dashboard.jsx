@@ -31,8 +31,9 @@ import Icon from "../components/Icon.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
 import InsightShareModal, { ShareCardButton } from "../components/InsightShareModal.jsx";
 import OnboardingChecklist from "../components/OnboardingChecklist.jsx";
-import ResponsiveActionBar from "../components/ResponsiveActionBar.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import TransactionBreakdownModal from "../components/TransactionBreakdownModal.jsx";
+import OpeningBalanceModal from "../components/OpeningBalanceModal.jsx";
 
 export default function Dashboard() {
   const { user } = useAuth();
@@ -56,6 +57,8 @@ export default function Dashboard() {
     model,
     ready,
     addTransaction,
+    deleteTransaction,
+    restoreTransaction,
   } = useData();
 
   const [nowAnchor] = useState(() => new Date());
@@ -66,8 +69,16 @@ export default function Dashboard() {
   const [presetType, setPresetType] = useState(null);
   const [shareCard, setShareCard] = useState(null);
   const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [openPopover, setOpenPopover] = useState(null); // null | "scope" | "period"
   const popoverRef = useRef(null);
+
+  async function handleDeleteTx(tx) {
+    await deleteTransaction(tx.id);
+    toast.info("Transaction deleted", {
+      action: { label: "Undo", onClick: () => restoreTransaction(tx.id) },
+    });
+  }
 
   useEffect(() => {
     if (!openPopover) return undefined;
@@ -362,76 +373,105 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <section className="hero" aria-label="Financial overview balance">
-        <div className="hero__top">
-          <div className="hero__main">
-            <p className="hero__label">
-              {overview.scopeType === "business"
-                ? `${overview.business.name} cash position`
-                : overview.scopeType === "combined"
-                  ? "Combined cash position (Personal + Businesses)"
-                  : "Available personal balance"}
-              {overview.scopeType !== "business" && personalLedger.thirdPartyCashHeldMinor > 0
-                ? ` · Excludes ${fmtMinor(personalLedger.thirdPartyCashHeldMinor, user?.currency)} held for others`
-                : ""}
-            </p>
-            <p className="hero__value tabular-nums">{mf(m.availableBalanceMinor)}</p>
-            {overview.scopeType === "personal" && (
-              <p className="hero__sub">
+      {(() => {
+        const isPersonal = overview.scopeType === "personal";
+        const showNetFlowHero = isPersonal && !m.hasOpeningBalance && m.availableBalanceMinor < 0;
+        const heldMinor = overview.scopeType !== "business" ? personalLedger.thirdPartyCashHeldMinor : 0;
+        const heroLabel = showNetFlowHero
+          ? `Net cash flow · ${overview.periodLabel}`
+          : overview.scopeType === "business"
+            ? `${overview.business.name} cash position`
+            : overview.scopeType === "combined"
+              ? "Combined cash position"
+              : "Available personal balance";
+        const heroValueMinor = showNetFlowHero ? m.netCashFlowMinor : m.availableBalanceMinor;
+        const heroValueText =
+          showNetFlowHero && heroValueMinor > 0 ? `+${mf(heroValueMinor)}` : mf(heroValueMinor);
+
+        return (
+          <section className="hero" aria-label="Financial overview balance">
+            <div className="hero__top">
+              <div className="hero__main">
+                <p className="hero__label">{heroLabel}</p>
+                <p className="hero__value tabular-nums">{heroValueText}</p>
+                <div className="hero__meta-row">
+                  {isPersonal && (
+                    <button
+                      type="button"
+                      className="hero__summary-trigger"
+                      onClick={() => setBreakdownOpen(true)}
+                    >
+                      {overview.personalPeriod.txCount} {overview.personalPeriod.txCount === 1 ? "entry" : "entries"}
+                      {showNetFlowHero ? "" : ` in ${overview.periodLabel}`} · View breakdown →
+                    </button>
+                  )}
+                  {isPersonal && (
+                    <button
+                      type="button"
+                      className={`hero__inline-action${showNetFlowHero ? " is-emphasized" : ""}`}
+                      onClick={() => setBalanceModalOpen(true)}
+                    >
+                      {showNetFlowHero || !m.hasOpeningBalance ? "Set starting balance" : "Calibrate balance"}
+                    </button>
+                  )}
+                  {heldMinor > 0 && (
+                    <Link to="/transactions?tab=projects" className="hero__held-link">
+                      {fmtMinor(heldMinor, user?.currency)} held for others →
+                    </Link>
+                  )}
+                </div>
+              </div>
+              <div className="hero__primary-actions" role="group" aria-label="Primary actions">
                 <button
                   type="button"
-                  className="hero__summary-trigger"
-                  onClick={() => setBreakdownOpen(true)}
+                  className="hero-action-btn hero-action-btn--primary"
+                  onClick={() => startPersonalQuickEntry("expense")}
                 >
-                  {overview.personalPeriod.txCount} transaction
-                  {overview.personalPeriod.txCount === 1 ? "" : "s"} in {overview.periodLabel} · View breakdown →
+                  <Icon name="plus" size={18} stroke={2.4} />
+                  <span>Add Transaction</span>
                 </button>
-                <span>Excludes business entries, own transfers &amp; loan principal</span>
-              </p>
-            )}
-          </div>
-          <div className="hero__primary-actions" role="group" aria-label="Primary actions">
+                <div className="hero__secondary-actions">
+                  <Link to="/transactions" className="hero-action-btn hero-action-btn--secondary">
+                    <Icon name="transactions" size={15} />
+                    <span>Ledger</span>
+                  </Link>
+                  <Link to="/business" className="hero-action-btn hero-action-btn--secondary">
+                    <Icon name="business" size={15} />
+                    <span>Business</span>
+                  </Link>
+                </div>
+              </div>
+            </div>
+
             <button
               type="button"
-              className="hero-action-btn hero-action-btn--primary"
-              onClick={() => startPersonalQuickEntry("expense")}
+              className="hero__chips hero__chips--interactive"
+              onClick={() => setBreakdownOpen(true)}
+              aria-label="Open interactive transaction summary and breakdown"
             >
-              <Icon name="plus" size={18} stroke={2.4} />
-              <span>Add Transaction</span>
+              <span className="hero-chip hero-chip--income">
+                <i>{overview.scopeType === "business" ? "Revenue" : "Income"}</i>
+                <b className="tabular-nums">{mf(m.incomeMinor)}</b>
+              </span>
+              <span className="hero-chip hero-chip--spent">
+                <i>Expenses</i>
+                <b className="tabular-nums">{mf(m.expenseMinor)}</b>
+              </span>
+              {showNetFlowHero ? (
+                <span className="hero-chip hero-chip--saved">
+                  <i>Saved</i>
+                  <b className="tabular-nums">{mf(overview.personalPeriod.savingsMinor || 0)}</b>
+                </span>
+              ) : (
+                <span className="hero-chip hero-chip--saved">
+                  <i>Net cash flow</i>
+                  <b className="tabular-nums">{mf(m.netCashFlowMinor)}</b>
+                </span>
+              )}
             </button>
-            <div className="hero__secondary-actions">
-              <Link to="/transactions" className="hero-action-btn hero-action-btn--secondary">
-                <Icon name="transactions" size={15} />
-                <span>Ledger</span>
-              </Link>
-              <Link to="/business" className="hero-action-btn hero-action-btn--secondary">
-                <Icon name="business" size={15} />
-                <span>Business</span>
-              </Link>
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          className="hero__chips hero__chips--interactive"
-          onClick={() => setBreakdownOpen(true)}
-          aria-label="Open interactive transaction summary and breakdown"
-        >
-          <span className="hero-chip hero-chip--income">
-            <i>{overview.scopeType === "business" ? "Revenue" : "Income"}</i>
-            <b className="tabular-nums">{mf(m.incomeMinor)}</b>
-          </span>
-          <span className="hero-chip hero-chip--spent">
-            <i>Expenses</i>
-            <b className="tabular-nums">{mf(m.expenseMinor)}</b>
-          </span>
-          <span className="hero-chip hero-chip--saved">
-            <i>Net cash flow</i>
-            <b className="tabular-nums">{mf(m.netCashFlowMinor)}</b>
-          </span>
-        </button>
-      </section>
+          </section>
+        );
+      })()}
 
       <OnboardingChecklist
         user={user}
@@ -443,57 +483,122 @@ export default function Dashboard() {
         onAddTransaction={() => startPersonalQuickEntry("expense")}
       />
 
-      {rec && rec.businessCount > 0 && (
-        <section className="dash-receivables-bar" aria-label="Customer receivables summary">
-          <div className="dash-receivables-bar__main">
-            <span className="dash-receivables-bar__icon" aria-hidden="true">
-              <Icon name="credit" size={16} />
-            </span>
-            <div className="dash-receivables-bar__copy">
-              <span className="dash-receivables-bar__title">
-                Customer Receivables
-                {overview.scopeType === "business" && overview.business
-                  ? ` · ${overview.business.name}`
-                  : ""}
-              </span>
-              <div className="dash-receivables-bar__figures">
-                <span>
-                  Outstanding:{" "}
-                  <strong>{fmtMinor(rec.totalOutstandingMinor, rec.currency)}</strong>
+      {rec && rec.businessCount > 0 && (() => {
+        const recTotal = Math.max(0, rec.totalOutstandingMinor || 0);
+        const recOverdue = Math.min(recTotal, Math.max(0, rec.overdueMinor || 0));
+        const recOnTime = Math.max(0, recTotal - recOverdue);
+        const recOnTimePct = recTotal > 0 ? Math.round((recOnTime / recTotal) * 100) : 100;
+        const recOverduePct = recTotal > 0 ? Math.max(0, 100 - recOnTimePct) : 0;
+        const hasOverdue = recOverdue > 0;
+        return (
+          <section
+            className={`dash-receivables-bar${hasOverdue ? " is-overdue" : ""}`}
+            aria-label="Customer receivables summary"
+          >
+            <div className="dash-receivables-bar__top">
+              <div className="dash-receivables-bar__heading">
+                <span className="dash-receivables-bar__icon" aria-hidden="true">
+                  <Icon name="credit" size={18} />
                 </span>
-                {rec.overdueMinor > 0 && (
-                  <span className="dash-receivables-bar__overdue">
-                    Overdue: <strong>{fmtMinor(rec.overdueMinor, rec.currency)}</strong>
+                <div className="dash-receivables-bar__titles">
+                  <span className="dash-receivables-bar__title">
+                    Customer Receivables
+                    {overview.scopeType === "business" && overview.business
+                      ? ` · ${overview.business.name}`
+                      : ""}
                   </span>
-                )}
-                {rec.openCustomerCount > 0 && (
-                  <span className="muted-text">
-                    {rec.openCustomerCount} customer{rec.openCustomerCount === 1 ? "" : "s"} owing
+                  <span className="dash-receivables-bar__subtitle">
+                    {hasOverdue
+                      ? `${recOverduePct}% of open receivables are past due`
+                      : recTotal > 0
+                        ? "All active receivables are currently on schedule"
+                        : "No overdue customer balances right now"}
                   </span>
-                )}
-                {rec.otherCurrencies.map((oc) => (
-                  <span key={oc.currency} className="muted-text">
-                    +{fmtMinor(oc.totalOutstandingMinor, oc.currency)} ({oc.currency})
-                  </span>
-                ))}
+                </div>
               </div>
+              <Link to={rec.targetTo} className="dash-receivables-bar__link">
+                View receivables <Icon name="chevronRight" size={14} />
+              </Link>
             </div>
-          </div>
-          <Link to={rec.targetTo} className="btn btn--ghost btn--small dash-receivables-bar__link">
-            View receivables <Icon name="chevronRight" size={14} />
-          </Link>
-        </section>
-      )}
+
+            <div className="recv-metrics-grid">
+              <div className="recv-metric">
+                <span className="recv-metric__label">Total Outstanding</span>
+                <strong className="recv-metric__value">{fmtMinor(rec.totalOutstandingMinor, rec.currency)}</strong>
+              </div>
+              <div className={`recv-metric${hasOverdue ? " recv-metric--overdue" : " recv-metric--healthy"}`}>
+                <span className="recv-metric__label">
+                  {hasOverdue && <span className="recv-live-dot" aria-hidden="true" />}
+                  Overdue Balance
+                </span>
+                <strong className="recv-metric__value">
+                  {hasOverdue ? fmtMinor(rec.overdueMinor, rec.currency) : "None"}
+                </strong>
+              </div>
+              <div className="recv-metric">
+                <span className="recv-metric__label">Open Accounts</span>
+                <strong className="recv-metric__value">
+                  {rec.openCustomerCount} customer{rec.openCustomerCount === 1 ? "" : "s"}
+                </strong>
+              </div>
+              {rec.otherCurrencies.slice(0, 1).map((oc) => (
+                <div key={oc.currency} className="recv-metric">
+                  <span className="recv-metric__label">Also in {oc.currency}</span>
+                  <strong className="recv-metric__value">{fmtMinor(oc.totalOutstandingMinor, oc.currency)}</strong>
+                </div>
+              ))}
+            </div>
+
+            {recTotal > 0 && (
+              <div className="recv-meter" aria-hidden="true">
+                <div className="recv-meter__track">
+                  {recOnTime > 0 && (
+                    <div className="recv-meter__seg recv-meter__seg--ontime" style={{ width: `${recOnTimePct}%` }} />
+                  )}
+                  {recOverdue > 0 && (
+                    <div className="recv-meter__seg recv-meter__seg--overdue" style={{ width: `${recOverduePct}%` }} />
+                  )}
+                </div>
+                <div className="recv-meter__legend">
+                  <span className="recv-meter__legend-item">
+                    <i className="recv-meter__swatch recv-meter__swatch--ontime" />
+                    Current <strong>{recOnTimePct}%</strong> ({fmtMinor(recOnTime, rec.currency)})
+                  </span>
+                  {hasOverdue && (
+                    <span className="recv-meter__legend-item">
+                      <i className="recv-meter__swatch recv-meter__swatch--overdue" />
+                      Overdue <strong>{recOverduePct}%</strong>
+                    </span>
+                  )}
+                  {rec.otherCurrencies.length > 1 && (
+                    <span className="muted-text">
+                      +{rec.otherCurrencies.length - 1} more currenc{rec.otherCurrencies.length - 1 === 1 ? "y" : "ies"}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       <section className="dash-quick-bar" aria-label="Quick financial actions">
-        <ResponsiveActionBar
-          actions={[
-            { id: "income", label: "Add Income", shortLabel: "Income", icon: "arrowDown", variant: "ghost", onClick: () => startPersonalQuickEntry("income") },
-            { id: "expense", label: "Add Expense", shortLabel: "Expense", icon: "arrowUp", variant: "ghost", onClick: () => startPersonalQuickEntry("expense") },
-            { id: "sale", label: "Record Sale", shortLabel: "Sale", icon: "business", variant: "ghost", to: `/business${bizQuery ? `${bizQuery}&tab=sales` : "?tab=sales"}` },
-            { id: "repay", label: "Record Repayment", shortLabel: "Repay", icon: "credit", variant: "ghost", to: firstBiz ? `/business?ws=${firstBiz.id}&tab=credit` : "/transactions?tab=obligations" },
-            { id: "summary", label: "Tx Breakdown", shortLabel: "Summary", icon: "trend", variant: "ghost", onClick: () => setBreakdownOpen(true) },
-            { id: "reports", label: "Reports", shortLabel: "Reports", icon: "reports", variant: "ghost", to: "/reports" },
+        <SectionHubPopup
+          hideActiveState
+          eyebrow="Shortcuts & actions"
+          title="Quick Financial Actions"
+          summaryTitle="Record & explore"
+          summarySubtitle="Income, expenses, sales, repayments & reports"
+          triggerLabel="Quick Actions"
+          triggerIcon="plus"
+          triggerVariant="primary"
+          items={[
+            { id: "income", label: "Add Income", description: "Record money received into personal account", icon: "arrowDown", tone: "income", onClick: () => startPersonalQuickEntry("income") },
+            { id: "expense", label: "Add Expense", description: "Log a personal bill or everyday spending", icon: "arrowUp", tone: "expense", onClick: () => startPersonalQuickEntry("expense") },
+            { id: "sale", label: "Record Sale", description: "Add a cash or credit sale in your business", icon: "business", tone: "savings", to: `/business${bizQuery ? `${bizQuery}&tab=sales` : "?tab=sales"}` },
+            { id: "repay", label: "Record Repayment", description: "Collect money owed or settle a loan", icon: "credit", tone: "loan", to: firstBiz ? `/business?ws=${firstBiz.id}&tab=credit` : "/transactions?tab=obligations" },
+            { id: "summary", label: "Transaction Breakdown", description: "Inspect category mix & cash flow details", icon: "trend", tone: "repayment", onClick: () => setBreakdownOpen(true) },
+            { id: "reports", label: "Open Reports", description: "Weekly, monthly & yearly financial statements", icon: "reports", tone: "held", to: "/reports" },
           ]}
         />
       </section>
@@ -775,26 +880,59 @@ export default function Dashboard() {
                 />
               </div>
             </div>
-            <div className="dash-metrics-hairline">
-              <div>
-                <span>Credit sales due</span>
-                <b>{mf(overview.businessSummary.outstanding.creditMinor)}</b>
-              </div>
-              <div>
-                <span>Cash loans due</span>
-                <b>{mf(overview.businessSummary.outstanding.loansMinor)}</b>
-              </div>
-              <div>
-                <span>Overdue balances</span>
-                <b className={overview.businessSummary.overdue.minor > 0 ? "text-neg" : ""}>
-                  {mf(overview.businessSummary.overdue.minor)}
-                </b>
-              </div>
-              <div>
-                <span>Open accounts</span>
-                <b>{overview.businessSummary.outstanding.customers} customer(s)</b>
-              </div>
-            </div>
+            {(() => {
+              const crMinor = Math.max(0, overview.businessSummary.outstanding.creditMinor || 0);
+              const lnMinor = Math.max(0, overview.businessSummary.outstanding.loansMinor || 0);
+              const totMinor = crMinor + lnMinor;
+              const crPct = totMinor > 0 ? Math.round((crMinor / totMinor) * 100) : 0;
+              const lnPct = totMinor > 0 ? Math.max(0, 100 - crPct) : 0;
+              const odMinor = Math.max(0, overview.businessSummary.overdue.minor || 0);
+              return (
+                <>
+                  {totMinor > 0 && (
+                    <div className="recv-meter" style={{ marginBottom: 14 }}>
+                      <div className="recv-meter__track">
+                        {crMinor > 0 && <div className="recv-meter__seg recv-meter__seg--credit" style={{ width: `${crPct}%` }} />}
+                        {lnMinor > 0 && <div className="recv-meter__seg recv-meter__seg--loans" style={{ width: `${lnPct}%` }} />}
+                      </div>
+                      <div className="recv-meter__legend">
+                        <span className="recv-meter__legend-item">
+                          <i className="recv-meter__swatch recv-meter__swatch--credit" />
+                          Credit sales <strong>{crPct}%</strong>
+                        </span>
+                        <span className="recv-meter__legend-item">
+                          <i className="recv-meter__swatch recv-meter__swatch--loans" />
+                          Cash loans <strong>{lnPct}%</strong>
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="dash-metrics-hairline">
+                    <div>
+                      <span>Credit sales due</span>
+                      <b>{mf(crMinor)}</b>
+                    </div>
+                    <div>
+                      <span>Cash loans due</span>
+                      <b>{mf(lnMinor)}</b>
+                    </div>
+                    <div className={odMinor > 0 ? "recv-metric--overdue" : ""}>
+                      <span className="recv-inline-label">
+                        {odMinor > 0 && <span className="recv-live-dot" aria-hidden="true" />}
+                        Overdue balances
+                      </span>
+                      <b className={odMinor > 0 ? "text-neg" : "text-pos"}>
+                        {mf(odMinor)}
+                      </b>
+                    </div>
+                    <div>
+                      <span>Open accounts</span>
+                      <b>{overview.businessSummary.outstanding.customers} customer(s)</b>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </section>
         ) : (
           <section className="panel" aria-label="Monthly budget summary">
@@ -931,20 +1069,20 @@ export default function Dashboard() {
         </div>
 
         {((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0) > 0 || (unifiedDebt?.totalIOweMinor || 0) > 0 || hasExtendedPersonal) && (
-          <div className="dash-strip-open">
-            <div>
+          <div className="dash-strip-open" style={{ marginBottom: 14 }}>
+            <div className="dash-strip-tile--pos">
               <span>Total Owed to Me (Receivables)</span>
               <strong className="text-pos">
                 {fmtMinor((unifiedDebt?.totalOwedToMeMinor || 0) + (personalLedger.reimbursementReceivableMinor || 0), user?.currency)}
               </strong>
             </div>
-            <div>
+            <div className="dash-strip-tile--neg">
               <span>Total I Owe (Personal + Business)</span>
               <strong className={(unifiedDebt?.totalIOweMinor || 0) > 0 ? "text-neg" : ""}>
                 {fmtMinor(unifiedDebt?.totalIOweMinor || 0, user?.currency)}
               </strong>
             </div>
-            <div>
+            <div className="dash-strip-tile--net">
               <span>Net Debt Position</span>
               <strong className={(unifiedDebt?.netDebtPositionMinor || 0) >= 0 ? "text-pos" : "text-neg"}>
                 {fmtMinor(unifiedDebt?.netDebtPositionMinor || 0, user?.currency)}
@@ -1048,6 +1186,7 @@ export default function Dashboard() {
             model={model}
             fmt={fmt}
             presetType={presetType}
+            onOpenBalanceModal={() => setBalanceModalOpen(true)}
             onSubmit={async (f) => {
               await addTransaction(f);
               toast.success("Transaction added");
@@ -1297,8 +1436,10 @@ export default function Dashboard() {
             Use the quick add box — try &ldquo;spent 3500 on lunch yesterday&rdquo;.
           </EmptyState>
         ) : (
-          <ul className="tx-list">
-            {txs.slice(0, 6).map((t) => <TxRow key={t.id} tx={t} category={cat(t.categoryId)} fmt={fmt} />)}
+          <ul className="tx-list tx-list--compact-delete">
+            {txs.slice(0, 6).map((t) => (
+              <TxRow key={t.id} tx={t} category={cat(t.categoryId)} fmt={fmt} onDelete={handleDeleteTx} />
+            ))}
           </ul>
         )}
       </section>
@@ -1324,6 +1465,17 @@ export default function Dashboard() {
           onClose={() => setBreakdownOpen(false)}
         />
       )}
+
+      <OpeningBalanceModal
+        open={balanceModalOpen}
+        currentBalanceMinor={personalLedger.userPersonalCashMinor}
+        currency={user?.currency || "NGN"}
+        onClose={() => setBalanceModalOpen(false)}
+        onSave={async (fields) => {
+          await addTransaction(fields);
+          toast.success("Starting balance updated");
+        }}
+      />
     </div>
   );
 }

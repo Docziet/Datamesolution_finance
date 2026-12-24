@@ -409,7 +409,10 @@ export default function PersonalObligationsPanel() {
                 const isOverdue = ob.status === "overdue";
                 const canAct = ob.status !== "paid" && ob.status !== "cancelled";
                 return (
-                  <article key={ob.id} className="ob-card">
+                  <article
+                    key={ob.id}
+                    className={`ob-card ${isOverdue ? "ob-card--overdue" : ob.status === "paid" ? "ob-card--paid" : ob.kind === "borrowed" ? "ob-card--borrowed" : "ob-card--lent"}`}
+                  >
                     <div className="ob-card__head">
                       <div>
                         <strong>
@@ -535,14 +538,22 @@ export default function PersonalObligationsPanel() {
                       <div className="ob-payments">
                         {ob.history.map((r) => {
                           const alreadyReversed = ob.history.some((x) => x.reversalOf === r.id);
+                          const isRev = Boolean(r.reversalOf) || alreadyReversed;
+                          const tone = ob.kind === "lent" ? "income" : "repayment";
                           return (
-                            <div key={r.id} className="ob-payment-row">
-                              <span>
-                                {new Date(r.date).toLocaleDateString()} · {r.channel || "Cash"} · {r.reference}
-                                {r.reversalOf ? " · Reversal entry" : alreadyReversed ? " · Reversed" : ""}
+                            <div key={r.id} className={`ob-payment-row ob-payment-row--${tone}${isRev ? " ob-payment-row--reversed" : ""}`}>
+                              <span className={`tx-avatar tx-avatar--sm tx-avatar--${isRev ? "transfer" : tone}`} aria-hidden="true">
+                                <Icon name={ob.kind === "lent" ? "arrowDown" : "check"} size={14} stroke={2.2} />
                               </span>
+                              <div className="ob-payment-row__main">
+                                <strong>{ob.kind === "lent" ? "Repayment received" : "Repayment paid"}</strong>
+                                <span className="ob-payment-row__meta">
+                                  {new Date(r.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · {r.channel || "Cash"} · {r.reference}
+                                  {r.reversalOf ? " · Reversal entry" : alreadyReversed ? " · Reversed" : ""}
+                                </span>
+                              </div>
                               <div className="ob-payment-row__right">
-                                <b>{mf(r.amountMinor)}</b>
+                                <b className="tabular-nums">{ob.kind === "lent" ? "+" : "−"}{mf(r.amountMinor)}</b>
                                 {!r.reversalOf && !alreadyReversed && (
                                   <button
                                     type="button"

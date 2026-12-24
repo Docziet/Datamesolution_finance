@@ -777,6 +777,12 @@ export function buildDashboardOverview({
   const personalAssetsMinor =
     personalLedger.userPersonalCashMinor + personalReceivablesMinor;
   const personalLiabilitiesMinor = personalLedger.borrowedOutstandingMinor;
+  const personalCatMap = new Map(live(categories).map((c) => [c.id, c]));
+  const hasOpeningBalance = effectiveTransactions(transactions).some((t) => {
+    if ((t.workspaceId || "personal") !== "personal") return false;
+    const cls = resolveTxClassification(t, personalCatMap);
+    return cls === "opening_balance" || cls === "balance_adjustment";
+  });
   return {
     scope: "personal",
     scopeType: "personal",
@@ -788,6 +794,7 @@ export function buildDashboardOverview({
       expenseMinor: personalPeriod.expenseMinor,
       netCashFlowMinor: personalPeriod.netMinor,
       availableBalanceMinor: personalLedger.userPersonalCashMinor,
+      hasOpeningBalance,
       receivablesMinor: personalReceivablesMinor,
       overdueReceivablesMinor: personalOverdueReceivablesMinor,
       overdueLiabilitiesMinor: personalLedger.borrowedOverdueMinor,

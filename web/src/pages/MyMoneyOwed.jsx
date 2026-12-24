@@ -305,17 +305,7 @@ export default function MyMoneyOwed() {
                 key={w.workspaceId}
                 type="button"
                 onClick={() => setWsFilter((prev) => (prev === w.workspaceId ? "all" : w.workspaceId))}
-                className="owed-contact-row"
-                style={{
-                  background: wsFilter === w.workspaceId ? "var(--brand-50)" : "transparent",
-                  borderLeft: "none",
-                  borderRight: "none",
-                  borderTop: "none",
-                  textAlign: "left",
-                  width: "100%",
-                  paddingInline: 8,
-                  borderRadius: 8,
-                }}
+                className={`owed-contact-row${wsFilter === w.workspaceId ? " is-selected" : ""}`}
               >
                 <div className="owed-contact-row__main" style={{ minWidth: 160 }}>
                   <strong style={{ color: "var(--navy)" }}>{w.workspaceName}</strong>
@@ -390,8 +380,35 @@ export default function MyMoneyOwed() {
           />
         ) : (
           <div className="owed-list">
-            {filteredContacts.map((c) => (
-              <div key={c.id} className="owed-contact-row">
+            {filteredContacts.map((c) => {
+              const tone =
+                c.totalOverdueMinor > 0
+                  ? "overdue"
+                  : c.openCount === 0
+                    ? "settled"
+                    : (c.netPositionMinor ?? (c.receivableMinor || 0) - (c.payableMinor || 0)) < 0
+                      ? "payable"
+                      : "receivable";
+              const avatarTone =
+                tone === "overdue"
+                  ? "expense"
+                  : tone === "settled"
+                    ? "income"
+                    : tone === "payable"
+                      ? "loan"
+                      : "held";
+              const initials =
+                String(c.displayName || "?")
+                  .trim()
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((w) => w[0]?.toUpperCase() || "")
+                  .join("") || "?";
+              return (
+              <div key={c.id} className={`owed-contact-row owed-contact-row--${tone}`}>
+                <span className={`tx-avatar tx-avatar--${avatarTone}`} aria-hidden="true">
+                  {initials}
+                </span>
                 <div className="owed-contact-row__main">
                   <Link
                     to={`/contacts/${encodeURIComponent(c.id)}`}
@@ -473,7 +490,8 @@ export default function MyMoneyOwed() {
                   </Link>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

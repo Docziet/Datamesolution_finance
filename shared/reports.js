@@ -217,7 +217,8 @@ function buildAccountBreakdown({
     scope === "receivables"
   ) {
     for (const p of pl.projects || []) {
-      const isTp = p.kind === "third_party_fund";
+      const isTp = p.kind === "third_party_fund" || p.kind === "vow_fund";
+      const isVow = p.kind === "vow_fund";
       if (scope === "reimbursements" && isTp) continue;
       if (scope === "third_party" && !isTp) continue;
       if (scope === "receivables" && p.outstandingReimbursementMinor <= 0) continue;
@@ -229,7 +230,12 @@ function buildAccountBreakdown({
         (e) => e.projectId === p.id && e.status !== "cancelled" && inPeriod(e.date, period)
       );
       const pIn = sumMinor(
-        pEnts.filter((e) => e.entryKind === "reimbursement_received" || e.entryKind === "fund_held")
+        pEnts.filter(
+          (e) =>
+            e.entryKind === "reimbursement_received" ||
+            e.entryKind === "fund_held" ||
+            e.entryKind === "vow_payment"
+        )
       );
       const pOut = sumMinor(
         pEnts.filter((e) => e.entryKind === "expense_paid" || e.entryKind === "fund_disbursed")
@@ -237,7 +243,11 @@ function buildAccountBreakdown({
       accounts.push({
         id: `project:${p.id}`,
         name: p.name,
-        kind: isTp ? `Third-Party Fund (${p.sponsor})` : `External Project (${p.sponsor})`,
+        kind: isVow
+          ? `Vow / Pledge Fund (${p.sponsor})`
+          : isTp
+            ? `Third-Party Fund (${p.sponsor})`
+            : `External Project (${p.sponsor})`,
         currency: (p.currency || primaryCurr).toUpperCase(),
         inflowMinor: pIn,
         outflowMinor: pOut,
@@ -305,10 +315,11 @@ export function buildAllAccountsReport({
   });
   const scopedProjects = (tables.external_projects || []).filter((p) => {
     if (p.deleted) return false;
-    if (scope === "third_party") return p.kind === "third_party_fund";
+    const isTp = p.kind === "third_party_fund" || p.kind === "vow_fund";
+    if (scope === "third_party") return isTp;
     if (scope === "reimbursements") return p.kind === "reimbursable_project";
     if (scope === "all") {
-      if (p.kind === "third_party_fund" && !groups.thirdParty) return false;
+      if (isTp && !groups.thirdParty) return false;
       if (p.kind === "reimbursable_project" && !groups.externalProjects) return false;
     }
     return true;

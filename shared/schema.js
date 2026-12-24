@@ -14,6 +14,8 @@ const TX_CLASSIFICATIONS = [
   "interest_expense",
   "loan_fee",
   "receivable_collection",
+  "opening_balance",
+  "balance_adjustment",
   null,
 ];
 
@@ -36,8 +38,8 @@ export const TABLES = {
   personal_obligations: { contactId: "ref?:contacts", workspaceId: "string?", kind: ["borrowed", "lent"], counterparty: "string", phone: "string?", email: "string?", principalMinor: "int+", interestRate: "number?", interestMethod: ["none", "flat", null], feeMinor: "int?", issuedDate: "date", dueDate: "date", remindersEnabled: "flag?", optOut: "flag?", notes: "text?", cancelledAt: "date?", cancelReason: "string?" },
   personal_repayments: { obligationId: "ref:personal_obligations", amountMinor: "int+", principalMinor: "int?", interestMinor: "int?", feeMinor: "int?", allocationGroupId: "string?", date: "date", channel: "string?", reference: "string", reversalOf: "ref?:personal_repayments", note: "string?" },
   obligation_allocations: { allocationGroupId: "string", contactId: "ref?:contacts", paymentId: "ref?:payments", personalRepaymentId: "ref?:personal_repayments", obligationType: ["business", "personal"], obligationId: "string", workspaceId: "string", amountMinor: "int+", principalMinor: "int", interestMinor: "int?", feeMinor: "int?", strategy: ["fifo", "manual"], date: "date", reversalOf: "ref?:obligation_allocations", note: "string?" },
-  external_projects: { name: "string", sponsor: "string", kind: ["reimbursable_project", "third_party_fund"], currency: "string", status: ["active", "settled", "cancelled", null], notes: "text?" },
-  project_entries: { projectId: "ref:external_projects", entryKind: ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed"], description: "string", amountMinor: "int+", expectedReimbursementMinor: "int?", date: "date", dueDate: "date?", sourceWorkspace: "string?", channel: "string?", reference: "string", status: ["pending_reimbursement", "partially_reimbursed", "fully_reimbursed", "not_reimbursable", "cancelled", null], attachment: "blob?", reversalOf: "ref?:project_entries", notes: "text?" },
+  external_projects: { name: "string", sponsor: "string", kind: ["reimbursable_project", "third_party_fund", "vow_fund"], currency: "string", status: ["active", "settled", "cancelled", null], notes: "text?" },
+  project_entries: { projectId: "ref:external_projects", entryKind: ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed", "vow_pledged", "vow_payment"], description: "string", amountMinor: "int+", expectedReimbursementMinor: "int?", date: "date", dueDate: "date?", sourceWorkspace: "string?", channel: "string?", reference: "string", status: ["pending_reimbursement", "partially_reimbursed", "fully_reimbursed", "not_reimbursable", "pledge_unpaid", "pledge_partial", "pledge_paid", "cancelled", null], attachment: "blob?", reversalOf: "ref?:project_entries", notes: "text?" },
   notifications: { kind: "string", title: "string", body: "text?", businessId: "string?", refId: "string?", read: "flag?", createdAt: "date" },
   reminder_log: { businessId: "ref?:businesses", obligationId: "string", customerId: "ref?:customers", contactId: "ref?:contacts", obligationType: ["business", "personal", "unified", null], kind: "string", channel: ["in_app", "whatsapp", "email", "manual", "sms", "copy"], message: "text", sentAt: "date" },
   debt_audit_logs: { action: "string", contactId: "ref?:contacts", workspaceId: "string?", entityType: "string", entityId: "string", beforeJson: "text?", afterJson: "text?", summary: "text", createdAt: "date" },

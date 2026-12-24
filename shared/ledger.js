@@ -346,6 +346,8 @@ export function projectState(project, entries, now = new Date()) {
   const reimbRec = active.filter((e) => e.entryKind === "reimbursement_received" && e.status !== "cancelled");
   const fundHeld = active.filter((e) => e.entryKind === "fund_held" && e.status !== "cancelled");
   const fundOut = active.filter((e) => e.entryKind === "fund_disbursed" && e.status !== "cancelled");
+  const vowPledgedEntries = active.filter((e) => e.entryKind === "vow_pledged" && e.status !== "cancelled");
+  const vowPaymentEntries = active.filter((e) => e.entryKind === "vow_payment" && e.status !== "cancelled");
 
   const totalExpensePaidMinor = sumMinor(expPaid, "amountMinor");
   const totalExpectedReimbursementMinor = expPaid
@@ -356,7 +358,65 @@ export function projectState(project, entries, now = new Date()) {
     project.status === "cancelled" ? 0 : Math.max(0, totalExpectedReimbursementMinor - totalReimbursedMinor);
   const nonReimbursableMinor = Math.max(0, totalExpensePaidMinor - totalExpectedReimbursementMinor);
 
-  const totalHeldInMinor = sumMinor(fundHeld, "amountMinor");
+  const totalPledgedMinor = sumMinor(vowPledgedEntries, "amountMinor");
+  const totalVowCollectedMinor = sumMinor(vowPaymentEntries, "amountMinor");
+  const outstandingPledgeMinor =
+    project.status === "cancelled" ? 0 : Math.max(0, totalPledgedMinor - totalVowCollectedMinor);
+
+  // Build per-person vow roster matching vow_payment entries via internal [vow:<id>] tag (or fallback exact name)
+  const paymentsByPledgeId = new Map();
+  const unmatchedPayments = [];
+  for (const pay of vowPaymentEntries) {
+    const { pledgeId } = parseVowNote(pay.notes);
+    if (pledgeId) {
+      if (!paymentsByPledgeId.has(pledgeId)) paymentsByPledgeId.set(pledgeId, []);
+      paymentsByPledgeId.get(pledgeId).push(pay);
+    } else {
+      unmatchedPayments.push(pay);
+    }
+  }
+  const vowPledges = vowPledgedEntries
+    .slice()
+    .sort((a, b) => new Date(b.date) - new Date(a.date) || String(a.id).localeCompare(b.id))
+    .map((p) => {
+      const linked = [...(paymentsByPledgeId.get(p.id) || [])];
+      // Legacy/unlinked fallback by case-insensitive exact name
+      const normName = String(p.description || "").trim().toLowerCase();
+      for (let i = unmatchedPayments.length - 1; i >= 0; i--) {
+        if (normName && String(unmatchedPayments[i].description || "").trim().toLowerCase() === normName) {
+          linked.push(unmatchedPayments[i]);
+          unmatchedPayments.splice(i, 1);
+        }
+      }
+      linked.sort((a, b) => new Date(b.date) - new Date(a.date));
+      const paidMinor = sumMinor(linked, "amountMinor");
+      const balanceMinor = Math.max(0, p.amountMinor - paidMinor);
+      const pctPaid = p.amountMinor > 0 ? Math.min(100, Math.round((paidMinor / p.amountMinor) * 100)) : 0;
+      const isOverdue = balanceMinor > 0 && p.dueDate && diffDays(now, p.dueDate) < 0;
+      let vowStatus = "unpaid";
+      if (balanceMinor === 0 && p.amountMinor > 0) vowStatus = "paid";
+      else if (isOverdue) vowStatus = "overdue";
+      else if (paidMinor > 0) vowStatus = "partial";
+      const meta = parseVowNote(p.notes);
+      return {
+        id: p.id,
+        name: p.description,
+        phone: meta.phone || "",
+        note: meta.text || "",
+        pledgedMinor: p.amountMinor,
+        paidMinor,
+        balanceMinor,
+        pctPaid,
+        status: vowStatus,
+        date: p.date,
+        dueDate: p.dueDate || null,
+        reference: p.reference,
+        payments: linked,
+      };
+    });
+
+  // Only actual collected cash (fund_held + vow_payment) counts as held cash; unpaid vows never inflate held balance
+  const totalHeldInMinor = sumMinor(fundHeld, "amountMinor") + totalVowCollectedMinor;
   const totalDisbursedMinor = sumMinor(fundOut, "amountMinor");
   const heldBalanceMinor =
     project.status === "cancelled" ? 0 : Math.max(0, totalHeldInMinor - totalDisbursedMinor);
@@ -396,19 +456,67 @@ export function projectState(project, entries, now = new Date()) {
     totalHeldInMinor,
     totalDisbursedMinor,
     heldBalanceMinor,
+    totalPledgedMinor,
+    totalVowCollectedMinor,
+    outstandingPledgeMinor,
+    vowPledges,
+    vowCount: vowPledges.length,
     overdueCount,
     entryCount: active.length,
     lastEntryDate: active.map((e) => e.date).sort().pop() || null,
   };
 }
 
+const VOW_TAG_RE = /\[vow:([^\]]+)\]\s*/gi;
+const PHONE_TAG_RE = /\[phone:([^\]]+)\]\s*/gi;
+
+export function isThirdPartyKind(kind) {
+  return kind === "third_party_fund" || kind === "vow_fund";
+}
+
+export function encodeVowPledgeNote({ phone = "", note = "" } = {}) {
+  const parts = [];
+  const p = String(phone || "").trim();
+  const n = String(note || "").trim();
+  if (p) parts.push(`[phone:${p}]`);
+  if (n) parts.push(n);
+  return parts.join(" ").trim() || null;
+}
+
+export function encodeVowPaymentNote(pledgeId, note = "") {
+  const clean = String(note || "").replace(VOW_TAG_RE, "").trim();
+  const tag = pledgeId ? `[vow:${String(pledgeId).trim()}]` : "";
+  return [tag, clean].filter(Boolean).join(" ").trim() || null;
+}
+
+export function parseVowNote(rawNote) {
+  const src = String(rawNote || "");
+  let pledgeId = null;
+  let phone = null;
+  const text = src
+    .replace(VOW_TAG_RE, (_, id) => {
+      if (!pledgeId) pledgeId = id.trim();
+      return "";
+    })
+    .replace(PHONE_TAG_RE, (_, ph) => {
+      if (!phone) phone = ph.trim();
+      return "";
+    })
+    .trim();
+  return { pledgeId, phone, text };
+}
+
 export function buildExternalProject(input) {
   const name = (input.name || "").trim();
   const sponsor = (input.sponsor || "").trim();
-  if (!name) return fail("Enter a project or fund name.");
-  if (!sponsor) return fail("Enter the person or organisation responsible.");
-  if (input.kind !== "reimbursable_project" && input.kind !== "third_party_fund") {
-    return fail("Choose reimbursable project or third-party fund.");
+  if (!name) return fail("Enter a project, fund, or vow name.");
+  if (!sponsor) return fail("Enter the person, group, or organisation responsible.");
+  if (
+    input.kind !== "reimbursable_project" &&
+    input.kind !== "third_party_fund" &&
+    input.kind !== "vow_fund"
+  ) {
+    return fail("Choose reimbursable project, third-party fund, or vow / pledge fund.");
   }
   return {
     ok: true,
@@ -434,11 +542,24 @@ export function buildProjectEntry(input, { projects, entries, now = new Date() }
   if (!project) return fail("Choose an external project or third-party fund.");
   if (project.status === "cancelled") return fail("This project has been cancelled.");
 
-  const validKinds = ["expense_paid", "reimbursement_received", "fund_held", "fund_disbursed"];
+  const validKinds = [
+    "expense_paid",
+    "reimbursement_received",
+    "fund_held",
+    "fund_disbursed",
+    "vow_pledged",
+    "vow_payment",
+  ];
   if (!validKinds.includes(input.entryKind)) return fail("Unsupported project entry kind.");
 
   const description = (input.description || "").trim();
-  if (!description) return fail("Enter a short description.");
+  if (!description) {
+    return fail(
+      input.entryKind === "vow_pledged" || input.entryKind === "vow_payment"
+        ? "Enter the person's full name."
+        : "Enter a short description."
+    );
+  }
   if (!isInt(input.amountMinor) || input.amountMinor <= 0) return fail("Enter an amount above 0.");
 
   const date = input.date ? iso(input.date) : iso(now);
@@ -456,6 +577,7 @@ export function buildProjectEntry(input, { projects, entries, now = new Date() }
   const st = projectState(project, entries, now);
   let expectedReimbursementMinor = input.expectedReimbursementMinor ?? null;
   let status = input.status || null;
+  let notes = (input.notes || "").trim() || null;
 
   if (input.entryKind === "expense_paid") {
     if (status === "not_reimbursable") {
@@ -478,14 +600,36 @@ export function buildProjectEntry(input, { projects, entries, now = new Date() }
     status = input.amountMinor === st.outstandingReimbursementMinor ? "fully_reimbursed" : "partially_reimbursed";
   } else if (input.entryKind === "fund_disbursed") {
     if (input.amountMinor > st.heldBalanceMinor) {
-      return fail(`Disbursement exceeds available third-party funds held (${st.heldBalanceMinor / 100}). Record excess paid out-of-pocket as a reimbursable expense.`);
+      return fail(`Disbursement exceeds available funds held (${st.heldBalanceMinor / 100}).`);
     }
     expectedReimbursementMinor = null;
+  } else if (input.entryKind === "vow_pledged") {
+    expectedReimbursementMinor = null;
+    status = "pledge_unpaid";
+    notes = encodeVowPledgeNote({ phone: input.phone, note: input.notes });
+  } else if (input.entryKind === "vow_payment") {
+    expectedReimbursementMinor = null;
+    const pledgeId = input.pledgeId || parseVowNote(input.notes).pledgeId;
+    if (pledgeId) {
+      const target = st.vowPledges.find((p) => p.id === pledgeId);
+      if (!target) return fail("Selected vow pledge was not found.");
+      if (target.balanceMinor <= 0) {
+        return fail(`${target.name}'s vow is already paid in full.`);
+      }
+      if (input.amountMinor > target.balanceMinor) {
+        return fail(`Payment exceeds ${target.name}'s remaining vow balance (${target.balanceMinor / 100}).`);
+      }
+      status = input.amountMinor === target.balanceMinor ? "pledge_paid" : "pledge_partial";
+      notes = encodeVowPaymentNote(pledgeId, input.notes);
+    } else {
+      status = "pledge_paid";
+    }
   } else {
     expectedReimbursementMinor = null;
   }
 
-  const ref = (input.reference || "").trim() || newReference("PRJ", date);
+  const refPrefix = input.entryKind === "vow_pledged" ? "VOW" : input.entryKind === "vow_payment" ? "VPY" : "PRJ";
+  const ref = (input.reference || "").trim() || newReference(refPrefix, date);
   if (live(entries).some((e) => e.reference === ref)) {
     return fail(`Reference ${ref} is already used.`);
   }
@@ -510,7 +654,7 @@ export function buildProjectEntry(input, { projects, entries, now = new Date() }
           status,
           attachment: input.attachment || null,
           reversalOf: null,
-          notes: (input.notes || "").trim() || null,
+          notes,
         }),
       },
     ],
@@ -672,7 +816,7 @@ export function personalLedgerSummary({
   const reimbursedInPeriodMinor = sumMinor(projReimbPersonalAll.filter((e) => inP(e.date)));
 
   const thirdPartyHeldInPeriodMinor = sumMinor(
-    effProjEnt.filter((e) => e.entryKind === "fund_held" && inP(e.date))
+    effProjEnt.filter((e) => (e.entryKind === "fund_held" || e.entryKind === "vow_payment") && inP(e.date))
   );
   const thirdPartyDisbursedInPeriodMinor = sumMinor(
     effProjEnt.filter((e) => e.entryKind === "fund_disbursed" && inP(e.date))
@@ -747,3 +891,170 @@ export function personalLedgerSummary({
     projects: projStates,
   };
 }
+
+export function normalizeGroupKey(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+const VOW_STATUS_RANK = { overdue: 0, partial: 1, unpaid: 2, paid: 3 };
+
+/**
+ * Rolls up multiple vow_fund records under their saved group / church name (project.sponsor),
+ * giving a central summary view as well as drill-down links to every individual vow campaign.
+ * Pure, deterministic, and strictly isolated from personal cash, net worth, and business workspaces.
+ */
+export function buildVowGroupSummaries(projectRows = [], savedGroups = []) {
+  const map = new Map();
+
+  const ensureGroup = (rawName, note = "", explicitlySaved = false) => {
+    const cleanName = String(rawName || "").trim();
+    const key = normalizeGroupKey(cleanName);
+    if (!key) return null;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        name: cleanName,
+        note: String(note || "").trim(),
+        explicitlySaved: Boolean(explicitlySaved),
+        funds: [],
+        allVows: [],
+        totalPledgedMinor: 0,
+        totalCollectedMinor: 0,
+        outstandingMinor: 0,
+        totalDisbursedMinor: 0,
+        heldBalanceMinor: 0,
+        paidCount: 0,
+        partialCount: 0,
+        overdueCount: 0,
+        unpaidCount: 0,
+        nameVotes: new Map(),
+      });
+    }
+    const g = map.get(key);
+    if (explicitlySaved) {
+      g.explicitlySaved = true;
+      g.name = cleanName;
+      if (String(note || "").trim()) g.note = String(note || "").trim();
+    } else if (!g.explicitlySaved) {
+      const nextCount = (g.nameVotes.get(cleanName) || 0) + 1;
+      g.nameVotes.set(cleanName, nextCount);
+      const currentCount = g.nameVotes.get(g.name) || 0;
+      if (nextCount > currentCount) g.name = cleanName;
+    }
+    return g;
+  };
+
+  for (const item of savedGroups || []) {
+    if (typeof item === "string") {
+      ensureGroup(item, "", true);
+    } else if (item && item.name) {
+      ensureGroup(item.name, item.note || "", true);
+    }
+  }
+
+  for (const p of projectRows || []) {
+    if (!p || p.deleted || p.kind !== "vow_fund") continue;
+    const g = ensureGroup(p.sponsor, "", false);
+    if (!g) continue;
+    g.funds.push(p);
+    g.totalPledgedMinor += Number(p.totalPledgedMinor) || 0;
+    g.totalCollectedMinor += Number(p.totalVowCollectedMinor) || 0;
+    g.outstandingMinor += Number(p.outstandingPledgeMinor) || 0;
+    g.totalDisbursedMinor += Number(p.totalDisbursedMinor) || 0;
+    g.heldBalanceMinor += Number(p.heldBalanceMinor) || 0;
+    for (const v of p.vowPledges || []) {
+      if (v.status === "paid") g.paidCount += 1;
+      else if (v.status === "partial") g.partialCount += 1;
+      else if (v.status === "overdue") g.overdueCount += 1;
+      else g.unpaidCount += 1;
+      g.allVows.push({
+        ...v,
+        fundId: p.id,
+        fundName: p.name,
+        fundStatus: p.status || "active",
+      });
+    }
+  }
+
+  const groups = Array.from(map.values())
+    .map((g) => {
+      const funds = g.funds
+        .slice()
+        .sort((a, b) => new Date(b.lastEntryDate || b.createdAt || b.updatedAt || 0) - new Date(a.lastEntryDate || a.createdAt || a.updatedAt || 0));
+      const allVows = g.allVows
+        .slice()
+        .sort(
+          (a, b) =>
+            (VOW_STATUS_RANK[a.status] ?? 9) - (VOW_STATUS_RANK[b.status] ?? 9) ||
+            new Date(b.date || 0) - new Date(a.date || 0)
+        );
+      const pctCollected =
+        g.totalPledgedMinor > 0
+          ? Math.min(100, Math.round((g.totalCollectedMinor / g.totalPledgedMinor) * 100))
+          : 0;
+      const activeFundCount = funds.filter((f) => f.status !== "settled" && f.status !== "cancelled").length;
+      const settledFundCount = funds.filter((f) => f.status === "settled").length;
+      return {
+        key: g.key,
+        name: g.name,
+        note: g.note,
+        explicitlySaved: g.explicitlySaved,
+        funds,
+        fundCount: funds.length,
+        activeFundCount,
+        settledFundCount,
+        totalPledgedMinor: g.totalPledgedMinor,
+        totalCollectedMinor: g.totalCollectedMinor,
+        outstandingMinor: g.outstandingMinor,
+        totalDisbursedMinor: g.totalDisbursedMinor,
+        heldBalanceMinor: g.heldBalanceMinor,
+        pctCollected,
+        vowCount: allVows.length,
+        paidCount: g.paidCount,
+        partialCount: g.partialCount,
+        overdueCount: g.overdueCount,
+        unpaidCount: g.unpaidCount,
+        allVows,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.outstandingMinor - a.outstandingMinor ||
+        b.totalPledgedMinor - a.totalPledgedMinor ||
+        b.fundCount - a.fundCount ||
+        a.name.localeCompare(b.name)
+    );
+
+  const totalPledgedMinor = groups.reduce((s, g) => s + g.totalPledgedMinor, 0);
+  const totalCollectedMinor = groups.reduce((s, g) => s + g.totalCollectedMinor, 0);
+  const outstandingMinor = groups.reduce((s, g) => s + g.outstandingMinor, 0);
+  const totalDisbursedMinor = groups.reduce((s, g) => s + g.totalDisbursedMinor, 0);
+  const heldBalanceMinor = groups.reduce((s, g) => s + g.heldBalanceMinor, 0);
+  const fundCount = groups.reduce((s, g) => s + g.fundCount, 0);
+  const vowCount = groups.reduce((s, g) => s + g.vowCount, 0);
+  const overdueCount = groups.reduce((s, g) => s + g.overdueCount, 0);
+
+  return {
+    groups,
+    groupOptions: groups.map((g) => g.name),
+    totals: {
+      groupCount: groups.length,
+      fundCount,
+      totalPledgedMinor,
+      totalCollectedMinor,
+      outstandingMinor,
+      totalDisbursedMinor,
+      heldBalanceMinor,
+      pctCollected:
+        totalPledgedMinor > 0
+          ? Math.min(100, Math.round((totalCollectedMinor / totalPledgedMinor) * 100))
+          : 0,
+      vowCount,
+      overdueCount,
+    },
+  };
+}
+

@@ -19,6 +19,7 @@ const INCOME_CLASSIFICATIONS = [
   "owner_capital",
   "receivable_collection",
   "financing_inflow",
+  "opening_balance",
 ];
 
 const EXPENSE_CLASSIFICATIONS = [
@@ -27,13 +28,45 @@ const EXPENSE_CLASSIFICATIONS = [
   "principal_repayment",
   "interest_expense",
   "loan_fee",
+  "balance_adjustment",
 ];
+
+const PAYMENT_METHODS = ["Bank transfer", "Cash", "POS / Card", "Mobile wallet"];
+const PAY_METHOD_KEY = "dm_last_pay_method";
+
+function readStoredPayMethod() {
+  try {
+    const v = globalThis.localStorage?.getItem(PAY_METHOD_KEY) || "";
+    return PAYMENT_METHODS.includes(v) ? v : "";
+  } catch {
+    return "";
+  }
+}
+
+function storePayMethod(v) {
+  try {
+    if (v) globalThis.localStorage?.setItem(PAY_METHOD_KEY, v);
+    else globalThis.localStorage?.removeItem(PAY_METHOD_KEY);
+  } catch {
+    /* ignore storage limits */
+  }
+}
 
 /**
  * Add / edit form with on-device Quick Add, smart classification / debt intent detection,
  * and automatic loan liability / receivable creation for Loan Received and Loan Given.
  */
-export default function TransactionForm({ categories, model, fmt, onSubmit, initial, onCancel, presetType, businessId = null }) {
+export default function TransactionForm({
+  categories,
+  model,
+  fmt,
+  onSubmit,
+  initial,
+  onCancel,
+  presetType,
+  businessId = null,
+  onOpenBalanceModal = null,
+}) {
   const navigate = useNavigate();
   const { businesses, addPersonalObligation } = useData();
   const editing = Boolean(initial);
@@ -48,6 +81,13 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
   const [date, setDate] = useState(toInputDate(initial ? new Date(initial.date) : new Date()));
   const [touchedCat, setTouchedCat] = useState(editing);
   const [touchedCls, setTouchedCls] = useState(editing);
+  const [showMoreModes, setShowMoreModes] = useState(false);
+  const [payMethod, setPayMethod] = useState(() => (editing ? "" : readStoredPayMethod()));
+  const [showAdvancedCls, setShowAdvancedCls] = useState(() => {
+    if (!initial) return false;
+    const c = resolveTxClassification(initial);
+    return Boolean(c && c !== "operating_expense" && c !== "operating_income" && c !== "savings");
+  });
 
   // Counterparty fields when recording Loan Received or Loan Given directly
   const [debtWs, setDebtWs] = useState("personal");
@@ -142,6 +182,7 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
 
   function switchType(nextType) {
     setType(nextType);
+    setShowMoreModes(false);
     setCategoryId("");
     setTouchedCat(false);
     setTouchedCls(false);
@@ -154,9 +195,28 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
     );
   }
 
+  function switchToLoan(loanClass = "loan_received") {
+    setShowMoreModes(false);
+    setTouchedCls(true);
+    setTouchedCat(false);
+    setCategoryId("");
+    setType(loanClass === "loan_received" ? "income" : "expense");
+    setClassification(loanClass);
+  }
+
   function applyIntent(clsKey) {
     setTouchedCls(true);
     setClassification(clsKey);
+    if (clsKey !== "operating_expense" && clsKey !== "operating_income" && clsKey !== "savings") {
+      setShowAdvancedCls(true);
+    }
+  }
+
+  function composeNoteWithMethod(rawNote) {
+    const clean = (rawNote || "").trim();
+    if (editing || !payMethod) return clean || null;
+    if (clean.toLowerCase().includes(payMethod.toLowerCase())) return clean;
+    return clean ? `${clean} · ${payMethod}` : payMethod;
   }
 
   async function submit(fields) {
@@ -220,7 +280,7 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
       amount: n,
       categoryId: type === "savings" ? null : categoryId || null,
       counterpartyName: counterparty.trim() || null,
-      note: note.trim() || null,
+      note: composeNoteWithMethod(note),
       date: inputDateToISO(date),
     });
     if (!editing) {
@@ -283,24 +343,107 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
       )}
 
       <form onSubmit={handleSubmit} className="tx-form">
-        <div className="tx-form__type">
-          {["income", "expense", "savings"].map((t) => (
+        <div className="tx-form__type tx-intent-bar" role="group" aria-label="Entry type">
+          {[
+            { id: "expense", label: "Expense" },
+            { id: "income", label: "Income" },
+            { id: "savings", label: "Savings" },
+          ].map((t) => (
             <button
-              key={t}
+              key={t.id}
               type="button"
-              className={`chip ${type === t ? "chip--active" : ""}`}
-              onClick={() => switchType(t)}
+              className={`chip ${type === t.id && !isLoanCreation && !showMoreModes ? "chip--active" : ""}`}
+              onClick={() => switchType(t.id)}
             >
-              {t}
+              {t.label}
             </button>
           ))}
+          {!editing && (
+            <button
+              type="button"
+              className={`chip ${isLoanCreation && !showMoreModes ? "chip--active" : ""}`}
+              onClick={() => switchToLoan(isLoanCreation ? classification : "loan_received")}
+            >
+              Loan
+            </button>
+          )}
+          {!editing && (
+            <button
+              type="button"
+              className={`chip ${showMoreModes ? "chip--active" : ""}`}
+              onClick={() => setShowMoreModes((v) => !v)}
+              aria-expanded={showMoreModes}
+            >
+              More
+            </button>
+          )}
         </div>
+
+        {!editing && showMoreModes && (
+          <div className="tx-more-grid" role="group" aria-label="Additional entry workflows">
+            <button
+              type="button"
+              className="tx-more-card"
+              onClick={() => {
+                setShowMoreModes(false);
+                if (onOpenBalanceModal) {
+                  onOpenBalanceModal();
+                } else {
+                  setType("income");
+                  setClassification("opening_balance");
+                  setTouchedCls(true);
+                  setShowAdvancedCls(true);
+                  setNote("Opening balance");
+                }
+              }}
+            >
+              <strong>Opening balance</strong>
+              <span>Set your starting bank &amp; cash</span>
+            </button>
+            <button
+              type="button"
+              className="tx-more-card"
+              onClick={() => navigate("/transactions?tab=projects")}
+            >
+              <strong>Held fund / project</strong>
+              <span>Keep others&rsquo; money separate</span>
+            </button>
+            <button
+              type="button"
+              className="tx-more-card"
+              onClick={() => navigate("/business")}
+            >
+              <strong>Workspace transfer</strong>
+              <span>Move money to/from business</span>
+            </button>
+          </div>
+        )}
+
+        {isLoanCreation && !showMoreModes && (
+          <div className="tx-loan-toggle" role="group" aria-label="Loan direction">
+            <button
+              type="button"
+              className={`tx-loan-toggle__btn ${classification === "loan_received" ? "is-active" : ""}`}
+              onClick={() => switchToLoan("loan_received")}
+            >
+              I borrowed money
+            </button>
+            <button
+              type="button"
+              className={`tx-loan-toggle__btn ${classification === "loan_given" ? "is-active" : ""}`}
+              onClick={() => switchToLoan("loan_given")}
+            >
+              I lent money
+            </button>
+          </div>
+        )}
 
         <div className="tx-form__row">
           <label>
             Amount
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               min="0"
               value={amount}
@@ -341,24 +484,7 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
         )}
 
         {type !== "savings" && (
-          <div className="tx-form__row">
-            <label>
-              Accounting Classification
-              <Select
-                value={classification}
-                onChange={(e) => {
-                  setClassification(e.target.value);
-                  setTouchedCls(true);
-                }}
-                aria-label="Accounting classification"
-              >
-                {clsChoices.map((k) => (
-                  <option key={k} value={k}>
-                    {CLASSIFICATION_META[k]?.label || k}
-                  </option>
-                ))}
-              </Select>
-            </label>
+          <div className="tx-form__stack">
             <label>
               Category
               <Select
@@ -397,6 +523,70 @@ export default function TransactionForm({ categories, model, fmt, onSubmit, init
                 </span>
               )}
             </label>
+
+            {!editing && (
+              <div className="tx-method-row" role="group" aria-label="Payment method">
+                <span className="tx-method-row__label">
+                  {type === "income" ? "Received via" : "Paid via"}
+                </span>
+                <div className="tx-method-chips">
+                  {PAYMENT_METHODS.map((pm) => {
+                    const active = payMethod === pm;
+                    return (
+                      <button
+                        key={pm}
+                        type="button"
+                        className={`tx-method-chip ${active ? "is-active" : ""}`}
+                        onClick={() => {
+                          const next = active ? "" : pm;
+                          setPayMethod(next);
+                          storePayMethod(next);
+                        }}
+                      >
+                        {pm}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="tx-adv-toggle"
+              aria-expanded={showAdvancedCls}
+              onClick={() => setShowAdvancedCls((v) => !v)}
+            >
+              <span>
+                Advanced classification · <b>{CLASSIFICATION_META[classification]?.label || classification}</b>
+              </span>
+              <span>{showAdvancedCls ? "Hide" : "Change"}</span>
+            </button>
+
+            {showAdvancedCls && (
+              <label>
+                Accounting Classification
+                <Select
+                  value={classification}
+                  onChange={(e) => {
+                    setClassification(e.target.value);
+                    setTouchedCls(true);
+                  }}
+                  aria-label="Accounting classification"
+                >
+                  {clsChoices.map((k) => (
+                    <option key={k} value={k}>
+                      {CLASSIFICATION_META[k]?.label || k}
+                    </option>
+                  ))}
+                </Select>
+                {CLASSIFICATION_META[classification]?.description && (
+                  <span className="muted suggest">
+                    {CLASSIFICATION_META[classification].description}
+                  </span>
+                )}
+              </label>
+            )}
           </div>
         )}
 

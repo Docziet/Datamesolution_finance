@@ -26,7 +26,16 @@ export default function Settings() {
   const location = useLocation();
   const { user, updateProfile } = useAuth();
   const { installed, triggerInstall } = useInstall();
-  const { theme, toggleTheme } = useTheme();
+  const {
+    theme,
+    setTheme,
+    toggleTheme,
+    canvasTheme,
+    setCanvasTheme,
+    canvasPattern,
+    setCanvasPattern,
+    CANVAS_THEMES,
+  } = useTheme();
   const popup = usePopup();
   const { businesses, updateBusiness } = useData();
   const online = useOnline();
@@ -215,6 +224,75 @@ export default function Settings() {
           </button>
         </div>
       </div>
+
+      <section className="panel appearance-panel" style={{ marginBottom: 20 }} aria-label="Appearance and background customization">
+        <div className="panel__head" style={{ flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+          <div>
+            <h2 style={{ marginBottom: 2 }}>Appearance &amp; Background Canvas</h2>
+            <p className="muted" style={{ margin: 0 }}>
+              Customize your workspace atmosphere with curated fintech gradients and architectural vector textures.
+            </p>
+          </div>
+          <div className="appearance-mode-toggle" role="group" aria-label="Color mode">
+            <button
+              type="button"
+              className={`appearance-mode-btn${theme === "light" ? " is-active" : ""}`}
+              onClick={() => setTheme("light")}
+            >
+              <Icon name="sun" size={14} /> Light
+            </button>
+            <button
+              type="button"
+              className={`appearance-mode-btn${theme === "dark" ? " is-active" : ""}`}
+              onClick={() => setTheme("dark")}
+            >
+              <Icon name="moon" size={14} /> Dark
+            </button>
+          </div>
+        </div>
+
+        <div className="canvas-theme-grid" role="radiogroup" aria-label="Background theme">
+          {CANVAS_THEMES.map((ct) => {
+            const active = canvasTheme === ct.id;
+            return (
+              <button
+                key={ct.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`canvas-swatch-card${active ? " is-active" : ""}`}
+                onClick={() => setCanvasTheme(ct.id)}
+              >
+                <span
+                  className={`canvas-swatch-card__preview${canvasPattern ? " has-pattern" : ""}`}
+                  style={{ background: theme === "dark" ? ct.swatchDark : ct.swatchLight }}
+                  aria-hidden="true"
+                >
+                  <i className="canvas-swatch-card__dot" style={{ background: ct.accent }} />
+                </span>
+                <span className="canvas-swatch-card__meta">
+                  <strong>{ct.name}</strong>
+                  <small>{ct.desc}</small>
+                </span>
+                {active && (
+                  <span className="canvas-swatch-card__check" aria-hidden="true">
+                    <Icon name="check" size={13} stroke={2.6} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <label className="checkbox-inline appearance-pattern-toggle">
+          <input
+            type="checkbox"
+            checked={canvasPattern}
+            onChange={(e) => setCanvasPattern(e.target.checked)}
+          />
+          <span>Show subtle architectural vector texture across the workspace background</span>
+        </label>
+      </section>
 
       <div className="two-col two-col--even">
         <section className="panel">

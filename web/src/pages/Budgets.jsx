@@ -13,7 +13,7 @@ import {
 import { isSystemCategory } from "../../../shared/classification.js";
 import { fmtMinor } from "../../../shared/money.js";
 import StatCard from "../components/StatCard.jsx";
-import SegmentedTabs from "../components/SegmentedTabs.jsx";
+import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import EmptyState from "../components/EmptyState.jsx";
 import Select from "../components/Select.jsx";
 import InlineCategoryModal from "../components/InlineCategoryModal.jsx";
@@ -201,13 +201,17 @@ export default function Budgets() {
             <Icon name="checkAll" size={15} />
             {budgetSetup?.needsSetup ? "Monthly Setup Wizard" : "Edit Month Plan"}
           </button>
-          <SegmentedTabs
-            label="Budget reporting period"
-            value={mode}
-            onChange={setMode}
-            options={[
-              ["month", "Monthly"],
-              ["year", "Yearly"],
+          <SectionHubPopup
+            compact
+            eyebrow="Reporting period"
+            title="Budget Period"
+            triggerLabel={mode === "year" ? "Yearly" : "Monthly"}
+            triggerIcon="calendar"
+            triggerVariant="secondary"
+            activeId={mode}
+            items={[
+              { id: "month", label: "Monthly", description: "Compare spend against monthly caps", icon: "calendar", tone: "income", onClick: () => setMode("month") },
+              { id: "year", label: "Yearly", description: "Full-year cumulative budget tracking", icon: "trend", tone: "repayment", onClick: () => setMode("year") },
             ]}
           />
           <div className="period-stepper">
@@ -239,27 +243,34 @@ export default function Budgets() {
 
       {/* Workspace Switcher & Monthly Period Status */}
       <div className="budget-ws-bar">
-        <div className="budget-ws-tabs" role="tablist" aria-label="Workspace budgets">
-          {workspaceList.map((w) => {
+        <SectionHubPopup
+          eyebrow="Budget workspace"
+          title="Switch Budget Workspace"
+          triggerLabel="Switch Workspace"
+          triggerIcon="business"
+          triggerVariant="secondary"
+          activeId={effectiveWsId}
+          className="budget-ws-hub"
+          items={workspaceList.map((w) => {
             const count = scopeBudgets(allBudgets, w.id).length;
             const st = mode === "month" ? workspacePeriodStatus(budgetPeriods, w.id, currentMonthKey) : null;
-            const active = w.id === effectiveWsId;
-            return (
-              <button
-                key={w.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`mb-ws-chip ${active ? "is-active" : ""} ${st?.status === "completed" ? "is-done" : st?.status === "opted_out" ? "is-skipped" : ""}`}
-                onClick={() => selectWorkspace(w.id)}
-              >
-                <Icon name={w.id === "personal" ? "wallet" : "business"} size={13} />
-                <span>{w.name}</span>
-                <small>{count}</small>
-              </button>
-            );
+            const statusText =
+              st?.status === "completed"
+                ? `Confirmed for ${report.periodLabel}`
+                : st?.status === "opted_out"
+                  ? `Skipped for ${report.periodLabel}`
+                  : `${w.currency} expense limits`;
+            return {
+              id: w.id,
+              label: w.name,
+              count,
+              description: statusText,
+              icon: w.id === "personal" ? "wallet" : "business",
+              tone: w.id === "personal" ? "income" : "loan",
+              onClick: () => selectWorkspace(w.id),
+            };
           })}
-        </div>
+        />
 
         {mode === "month" && (
           <div className="budget-period-status">
