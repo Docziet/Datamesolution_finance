@@ -24,22 +24,19 @@ export default function OnboardingChecklist({
   budgetCount = 0,
   budgetPeriodCount = 0,
   goalCount = 0,
+  projectCount = 0,
+  businessCount = 0,
+  obligationCount = 0,
+  focusIds = [],
   aiConversationCount = 0,
   onAddTransaction,
 }) {
   const userId = user?.id;
   const [dismissed, setDismissed] = useState(() => readDismissed(userId));
 
-  const steps = useMemo(
-    () => [
-      {
-        id: "profile",
-        title: "Confirm profile & currency",
-        hint: user?.currency ? `Active currency: ${user.currency}` : "Choose your default currency in Settings",
-        done: Boolean(user?.currency),
-        to: "/settings",
-        cta: "Review",
-      },
+  const steps = useMemo(() => {
+    const focus = new Set(focusIds || []);
+    const list = [
       {
         id: "tx",
         title: "Log your first income or expense",
@@ -48,7 +45,40 @@ export default function OnboardingChecklist({
         action: onAddTransaction,
         cta: "Add entry",
       },
-      {
+    ];
+
+    if (focus.has("held_vows")) {
+      list.push({
+        id: "vows",
+        title: "Create a vow or held fund",
+        hint: projectCount > 0 ? `${projectCount} fund${projectCount === 1 ? "" : "s"} active` : "Track church pledges or import from Excel / Google Sheets",
+        done: projectCount > 0,
+        to: "/transactions?tab=projects",
+        cta: "Open funds",
+      });
+    }
+    if (focus.has("business_sales")) {
+      list.push({
+        id: "biz",
+        title: "Set up your business workspace",
+        hint: businessCount > 0 ? `${businessCount} business${businessCount === 1 ? "" : "es"} ready` : "Keep sales & customer credit separate from personal cash",
+        done: businessCount > 0,
+        to: "/business",
+        cta: "Open business",
+      });
+    }
+    if (focus.has("debts_loans")) {
+      list.push({
+        id: "debt",
+        title: "Track borrowing or lending",
+        hint: obligationCount > 0 ? `${obligationCount} loan record${obligationCount === 1 ? "" : "s"} tracked` : "Log money borrowed or lent with due dates",
+        done: obligationCount > 0,
+        to: "/transactions?tab=obligations",
+        cta: "Add loan",
+      });
+    }
+    if (focus.has("daily_budget") || list.length < 3) {
+      list.push({
         id: "budget",
         title: "Plan your monthly budget",
         hint:
@@ -60,26 +90,41 @@ export default function OnboardingChecklist({
         done: budgetCount > 0 || budgetPeriodCount > 0,
         to: "/budgets?setup=1",
         cta: "Set budget",
-      },
-      {
+      });
+    }
+    if (focus.has("savings_wealth") || list.length < 4) {
+      list.push({
         id: "goal",
         title: "Create a savings goal",
         hint: goalCount > 0 ? `${goalCount} savings goal${goalCount === 1 ? "" : "s"} tracked` : "Emergency fund, equipment, or travel",
         done: goalCount > 0,
         to: "/savings",
         cta: "Add goal",
-      },
-      {
+      });
+    }
+    if (list.length < 5 && !focus.has("held_vows") && !focus.has("business_sales")) {
+      list.push({
         id: "coach",
         title: "Ask your AI Financial Coach",
         hint: aiConversationCount > 0 ? "Conversation started" : "Get instant answers from your own ledger",
         done: aiConversationCount > 0,
         to: "/coach",
         cta: "Open Coach",
-      },
-    ],
-    [user?.currency, txCount, budgetCount, budgetPeriodCount, goalCount, aiConversationCount, onAddTransaction]
-  );
+      });
+    }
+    return list.slice(0, 5);
+  }, [
+    txCount,
+    budgetCount,
+    budgetPeriodCount,
+    goalCount,
+    projectCount,
+    businessCount,
+    obligationCount,
+    focusIds,
+    aiConversationCount,
+    onAddTransaction,
+  ]);
 
   const completedCount = steps.filter((s) => s.done).length;
   const pct = Math.round((completedCount / steps.length) * 100);

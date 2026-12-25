@@ -12,6 +12,8 @@ import { useToast } from "../components/Toast.jsx";
 import Icon from "../components/Icon.jsx";
 import Select from "../components/Select.jsx";
 import BusinessProfileTemplates from "../components/BusinessProfileTemplates.jsx";
+import PersonalizeFocusCard from "../components/PersonalizeFocusCard.jsx";
+import { loadUserFocus } from "../../../shared/personalization.js";
 
 const ngn = (v) =>
   new Intl.NumberFormat("en-NG", { style: "currency", currency: "NGN", maximumFractionDigits: 0 }).format(v);
@@ -46,6 +48,12 @@ export default function Settings() {
   const [currency, setCurrency] = useState(user?.currency || "NGN");
   const [accountType, setAccountType] = useState(user?.accountType || "personal");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [focusOverride, setFocusOverride] = useState(null);
+  const focusState =
+    focusOverride && focusOverride.userId === user?.id
+      ? focusOverride.state
+      : loadUserFocus(user?.id);
+  const setFocusState = (next) => setFocusOverride({ userId: user?.id, state: next });
 
   const [waState, setWaState] = useState({ configured: false, link: null });
   const [waPhone, setWaPhone] = useState("");
@@ -293,6 +301,16 @@ export default function Settings() {
           <span>Show subtle architectural vector texture across the workspace background</span>
         </label>
       </section>
+
+      <PersonalizeFocusCard
+        mode="settings"
+        userId={user?.id}
+        focusState={focusState}
+        onFocusChange={(next) => {
+          setFocusState(next);
+          toast.success("Workspace focus updated");
+        }}
+      />
 
       <div className="two-col two-col--even">
         <section className="panel">

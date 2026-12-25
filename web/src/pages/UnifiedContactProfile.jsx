@@ -213,8 +213,7 @@ export function ContactAllocationModal({
                 <label htmlFor="alloc-amount">Total Payment Amount</label>
                 <button
                   type="button"
-                  className="link-small"
-                  style={{ background: "none", border: "none", padding: 0 }}
+                  className="link-small btn-link-inline"
                   onClick={fillExactBalance}
                 >
                   Pay full {fmtMinor(maxAllocatableMinor, currency)}
@@ -283,7 +282,7 @@ export function ContactAllocationModal({
           )}
 
           {useSplit && strategy === "fifo" && (
-            <div className="tx-form__row" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+            <div className="tx-form__row tx-form__row--3">
               <div>
                 <label htmlFor="split-p">Principal</label>
                 <input

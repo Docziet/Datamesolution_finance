@@ -3,6 +3,7 @@ import { useData } from "../lib/store.jsx";
 import { goalEta } from "../lib/ai/insights.js";
 import EmptyState from "../components/EmptyState.jsx";
 import StatCard from "../components/StatCard.jsx";
+import Icon from "../components/Icon.jsx";
 import { PageSkeleton } from "../components/Skeleton.jsx";
 import { useToast } from "../components/Toast.jsx";
 
@@ -16,6 +17,7 @@ export default function Savings() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [busyGoalId, setBusyGoalId] = useState(null);
+  const [confirmDeleteGoal, setConfirmDeleteGoal] = useState(null);
 
   if (!ready) return <PageSkeleton />;
 
@@ -102,13 +104,21 @@ export default function Savings() {
           ) : (
             <ul className="goal-list">
               {goals.map((g) => {
-                const pct = Math.min(100, Math.round((g.currentAmount / g.targetAmount) * 100));
+                const targetNum = Number(g.targetAmount) || 0;
+                const pct = targetNum > 0 ? Math.min(100, Math.round(((Number(g.currentAmount) || 0) / targetNum) * 100)) : 0;
                 const eta = goalEta(g, transactions);
                 return (
                   <li key={g.id} className="goal-card">
                     <div className="goal-card__header">
                       <h3>{g.title}</h3>
-                      <button className="btn btn--ghost btn--small" onClick={async () => { await deleteGoal(g.id); toast.info(`Goal “${g.title}” deleted`); }}>Delete</button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small btn--danger"
+                        onClick={() => setConfirmDeleteGoal(g)}
+                        aria-label={`Delete goal ${g.title}`}
+                      >
+                        <Icon name="trash" size={13} /> Delete
+                      </button>
                     </div>
                     <div className="goal-card__bar"><div className="goal-card__bar-fill" style={{ width: `${pct}%` }} /></div>
                     <div className="goal-card__meta tabular-nums">
@@ -152,6 +162,53 @@ export default function Savings() {
           )}
         </section>
       </div>
+
+      {confirmDeleteGoal && (
+        <div
+          className="modal-backdrop modal-backdrop--sheet-mobile"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Delete goal ${confirmDeleteGoal.title}`}
+          onClick={() => setConfirmDeleteGoal(null)}
+        >
+          <div className="modal-card modal-card--compact" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">Savings goal</p>
+                <h2 style={{ margin: 0 }}>Delete &ldquo;{confirmDeleteGoal.title}&rdquo;?</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                aria-label="Close delete goal confirmation"
+                onClick={() => setConfirmDeleteGoal(null)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <p className="modal-card__lead">
+              This removes the goal ({fmt(confirmDeleteGoal.currentAmount)} saved of {fmt(confirmDeleteGoal.targetAmount)}). Recorded savings transactions in your ledger stay intact.
+            </p>
+            <div className="modal-card__foot">
+              <button type="button" className="btn btn--ghost" onClick={() => setConfirmDeleteGoal(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger-solid"
+                onClick={async () => {
+                  const targetGoal = confirmDeleteGoal;
+                  setConfirmDeleteGoal(null);
+                  await deleteGoal(targetGoal.id);
+                  toast.info(`Goal “${targetGoal.title}” deleted`);
+                }}
+              >
+                <Icon name="trash" size={14} /> Delete goal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

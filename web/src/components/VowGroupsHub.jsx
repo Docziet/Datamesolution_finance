@@ -17,6 +17,8 @@ export default function VowGroupsHub({
   onSaveGroup,
   onRenameGroup,
   onRemoveSavedGroup,
+  onDeleteGroup,
+  onDeleteFund,
   onStartNewFundForGroup,
   onOpenIndividualFund,
   onStartAddVowForFund,
@@ -230,17 +232,15 @@ export default function VowGroupsHub({
                     >
                       <Icon name="edit" size={14} />
                     </button>
-                    {g.fundCount === 0 && (
-                      <button
-                        type="button"
-                        className="btn btn--ghost btn--small btn--danger"
-                        aria-label={`Remove saved group ${g.name}`}
-                        title={`Remove saved group ${g.name}`}
-                        onClick={() => onRemoveSavedGroup(g.key, g.name)}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--small btn--danger"
+                      aria-label={g.fundCount === 0 ? `Remove saved group ${g.name}` : `Delete group ${g.name} and its vow funds`}
+                      title={g.fundCount === 0 ? `Remove saved group ${g.name}` : `Delete group ${g.name} and all ${g.fundCount} vow fund(s)`}
+                      onClick={() => (g.fundCount === 0 ? onRemoveSavedGroup(g.key, g.name) : onDeleteGroup?.(g))}
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
                   </div>
                 </div>
 
@@ -315,6 +315,18 @@ export default function VowGroupsHub({
                 onClick={() => openRename(selectedGroup)}
               >
                 <Icon name="edit" size={14} /> Rename
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small btn--danger"
+                onClick={() =>
+                  selectedGroup.fundCount === 0
+                    ? onRemoveSavedGroup(selectedGroup.key, selectedGroup.name)
+                    : onDeleteGroup?.(selectedGroup)
+                }
+                aria-label={`Delete group ${selectedGroup.name}`}
+              >
+                <Icon name="trash" size={14} /> Delete group
               </button>
               <button
                 type="button"
@@ -433,6 +445,14 @@ export default function VowGroupsHub({
                           onClick={() => onStartAddVowForFund(f.id)}
                         >
                           <Icon name="plus" size={13} /> Add vow
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--small btn--danger"
+                          onClick={() => onDeleteFund?.(f)}
+                          aria-label={`Delete vow fund ${f.name}`}
+                        >
+                          <Icon name="trash" size={13} /> Delete fund
                         </button>
                       </div>
                     </article>

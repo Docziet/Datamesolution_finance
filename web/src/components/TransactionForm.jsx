@@ -617,7 +617,7 @@ export default function TransactionForm({
                 </Select>
               </label>
             </div>
-            <div className="tx-form__row" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+            <div className="tx-form__row tx-form__row--3">
               <label>
                 Phone (optional)
                 <input value={cpPhone} onChange={(e) => setCpPhone(e.target.value)} placeholder="080..." />

@@ -28,7 +28,10 @@ import {
   buildPersonalRepaymentReversal,
   buildProjectEntry,
   buildProjectEntryReversal,
+  collectCascadeProjectEntryIds,
+  collectProjectCascadeIds,
   effectiveTransactions,
+  normalizeGroupKey,
   personalLedgerSummary,
 } from "../../../shared/ledger.js";
 import {
@@ -680,14 +683,28 @@ export function DataProvider({ children }) {
         });
         return pledgeRec;
       },
+      async importHeldFundBatch({ projectId, projectName, mode, records, importedCount }) {
+        if (!Array.isArray(records) || records.length === 0) {
+          return { importedRecords: 0 };
+        }
+        await commitBatch(records, {
+          workspaceId: "external",
+          action: mode === "vow_roster" ? "vow_roster.imported" : "held_fund_entries.imported",
+          entityType: "external_project",
+          entityId: projectId,
+          summary: `Imported ${importedCount} ${mode === "vow_roster" ? "vow" : "entry"} row(s) into "${projectName || projectId}"`,
+        });
+        return { importedRecords: records.length };
+      },
       async deleteExternalProject(projectId) {
         const prevProj = await get("external_projects", projectId);
         if (!prevProj) return { deletedEntries: 0 };
         const now = Date.now();
-        const childEntries = tables.project_entries.filter((e) => e.projectId === projectId);
+        const allEntries = await getAll("project_entries");
+        const entryIds = collectProjectCascadeIds(projectId, allEntries);
         let deletedEntries = 0;
-        for (let i = 0; i < childEntries.length; i++) {
-          const prevEntry = await get("project_entries", childEntries[i].id);
+        for (let i = 0; i < entryIds.length; i++) {
+          const prevEntry = await get("project_entries", entryIds[i]);
           if (prevEntry && !prevEntry.deleted) {
             await put("project_entries", {
               ...prevEntry,
@@ -701,7 +718,7 @@ export function DataProvider({ children }) {
         await put("external_projects", {
           ...prevProj,
           deleted: 1,
-          updatedAt: Math.max(now + childEntries.length + 1, (prevProj.updatedAt || 0) + 1),
+          updatedAt: Math.max(now + entryIds.length + 1, (prevProj.updatedAt || 0) + 1),
           dirty: 1,
         });
         await reload();
@@ -721,31 +738,71 @@ export function DataProvider({ children }) {
         );
         return { deletedEntries };
       },
+      async deleteVowGroup(groupName) {
+        const targetKey = normalizeGroupKey(groupName);
+        if (!targetKey) return { deletedFunds: 0, deletedEntries: 0 };
+        const [allProjects, allEntries] = await Promise.all([
+          getAll("external_projects"),
+          getAll("project_entries"),
+        ]);
+        const matchingFunds = allProjects.filter(
+          (p) => p && !p.deleted && p.kind === "vow_fund" && normalizeGroupKey(p.sponsor) === targetKey
+        );
+        if (matchingFunds.length === 0) return { deletedFunds: 0, deletedEntries: 0 };
+        const now = Date.now();
+        let seq = 0;
+        let deletedEntries = 0;
+        for (const fund of matchingFunds) {
+          const entryIds = collectProjectCascadeIds(fund.id, allEntries);
+          for (const eid of entryIds) {
+            const prevEntry = await get("project_entries", eid);
+            if (prevEntry && !prevEntry.deleted) {
+              await put("project_entries", {
+                ...prevEntry,
+                deleted: 1,
+                updatedAt: Math.max(now + seq++, (prevEntry.updatedAt || 0) + 1),
+                dirty: 1,
+              });
+              deletedEntries += 1;
+            }
+          }
+          await put("external_projects", {
+            ...fund,
+            deleted: 1,
+            updatedAt: Math.max(now + seq++, (fund.updatedAt || 0) + 1),
+            dirty: 1,
+          });
+        }
+        await reload();
+        requestSync();
+        recordAudit(
+          "external",
+          "vow_group.deleted",
+          "external_project",
+          matchingFunds[0].id,
+          `Deleted vow group "${groupName}" (${matchingFunds.length} fund${matchingFunds.length === 1 ? "" : "s"}, ${deletedEntries} entr${deletedEntries === 1 ? "y" : "ies"})`
+        );
+        return { deletedFunds: matchingFunds.length, deletedEntries };
+      },
       async deleteProjectEntry(entryId) {
         const prevEntry = await get("project_entries", entryId);
-        if (!prevEntry) return { deletedCount: 0 };
+        if (!prevEntry) return { deletedCount: 0, deletedPayments: 0 };
         const now = Date.now();
-        const linkedReversals = tables.project_entries.filter((e) => e.reversalOf === entryId);
+        const allEntries = await getAll("project_entries");
+        const { allIds, linkedPaymentIds } = collectCascadeProjectEntryIds(entryId, allEntries);
         let deletedCount = 0;
-        for (let i = 0; i < linkedReversals.length; i++) {
-          const prevRev = await get("project_entries", linkedReversals[i].id);
-          if (prevRev && !prevRev.deleted) {
+        for (let i = 0; i < allIds.length; i++) {
+          const targetRec = await get("project_entries", allIds[i]);
+          if (targetRec && !targetRec.deleted) {
             await put("project_entries", {
-              ...prevRev,
+              ...targetRec,
               deleted: 1,
-              updatedAt: Math.max(now + i, (prevRev.updatedAt || 0) + 1),
+              updatedAt: Math.max(now + i, (targetRec.updatedAt || 0) + 1),
               dirty: 1,
             });
             deletedCount += 1;
           }
         }
-        await put("project_entries", {
-          ...prevEntry,
-          deleted: 1,
-          updatedAt: Math.max(now + linkedReversals.length + 1, (prevEntry.updatedAt || 0) + 1),
-          dirty: 1,
-        });
-        deletedCount += 1;
         await reload();
         requestSync();
         recordAudit(
@@ -753,9 +810,9 @@ export function DataProvider({ children }) {
           "project_entry.deleted",
           "project_entry",
           entryId,
-          `Deleted project entry "${prevEntry.description || prevEntry.reference}"`
+          `Deleted project entry "${prevEntry.description || prevEntry.reference}"${linkedPaymentIds.length > 0 ? ` and ${linkedPaymentIds.length} linked payment(s)` : ""}`
         );
-        return { deletedCount };
+        return { deletedCount, deletedPayments: linkedPaymentIds.length };
       },
       async renameVowGroup(oldName, newName) {
         const norm = (s) => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");

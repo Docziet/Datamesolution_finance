@@ -31,6 +31,8 @@ import Icon from "../components/Icon.jsx";
 import { ChartTooltip, compactAxisFmt, useChartPalette } from "../components/ChartTooltip.jsx";
 import InsightShareModal, { ShareCardButton } from "../components/InsightShareModal.jsx";
 import OnboardingChecklist from "../components/OnboardingChecklist.jsx";
+import PersonalizeFocusCard from "../components/PersonalizeFocusCard.jsx";
+import { loadUserFocus } from "../../../shared/personalization.js";
 import SectionHubPopup from "../components/SectionHubPopup.jsx";
 import TransactionBreakdownModal from "../components/TransactionBreakdownModal.jsx";
 import OpeningBalanceModal from "../components/OpeningBalanceModal.jsx";
@@ -71,6 +73,12 @@ export default function Dashboard() {
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [openPopover, setOpenPopover] = useState(null); // null | "scope" | "period"
+  const [focusOverride, setFocusOverride] = useState(null);
+  const focusState =
+    focusOverride && focusOverride.userId === user?.id
+      ? focusOverride.state
+      : loadUserFocus(user?.id);
+  const setFocusState = (next) => setFocusOverride({ userId: user?.id, state: next });
   const popoverRef = useRef(null);
 
   async function handleDeleteTx(tx) {
@@ -473,12 +481,24 @@ export default function Dashboard() {
         );
       })()}
 
+      <PersonalizeFocusCard
+        userId={user?.id}
+        focusState={focusState}
+        onFocusChange={setFocusState}
+        hasBusinesses={businesses.length > 0}
+        hasVowFunds={externalProjects.some((p) => p.kind === "vow_fund")}
+      />
+
       <OnboardingChecklist
         user={user}
         txCount={txs.length}
         budgetCount={budgets.length}
         budgetPeriodCount={budgetPeriods.length}
         goalCount={goals.length}
+        projectCount={externalProjects.length}
+        businessCount={businesses.length}
+        obligationCount={personalObligations.length}
+        focusIds={focusState.selectedIds}
         aiConversationCount={(tables.ai_conversations || []).filter((c) => !c.deleted).length}
         onAddTransaction={() => startPersonalQuickEntry("expense")}
       />

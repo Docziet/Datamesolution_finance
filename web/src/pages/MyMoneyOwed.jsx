@@ -597,7 +597,7 @@ export default function MyMoneyOwed() {
                 </div>
               </div>
 
-              <div className="tx-form__row" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+              <div className="tx-form__row tx-form__row--3">
                 <div>
                   <label htmlFor="debt-principal">Principal</label>
                   <input

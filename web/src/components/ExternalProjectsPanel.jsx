@@ -15,8 +15,10 @@ import Icon from "./Icon.jsx";
 import { useToast } from "./Toast.jsx";
 import ProjectShareModal from "./ProjectShareModal.jsx";
 import VowGroupsHub from "./VowGroupsHub.jsx";
+import HeldFundImportModal from "./HeldFundImportModal.jsx";
 
 const SAVED_GROUPS_KEY = "dm_saved_vow_groups_v1";
+const GUIDE_DISMISSED_KEY = "dm_held_funds_guide_dismissed_v1";
 
 function loadSavedVowGroups() {
   try {
@@ -101,8 +103,10 @@ export default function ExternalProjectsPanel() {
     recordVowWithOptionalPayment,
     reverseProjectEntry,
     deleteExternalProject,
+    deleteVowGroup,
     deleteProjectEntry,
     renameVowGroup,
+    importHeldFundBatch,
   } = useData();
 
   const cur = user?.currency || "NGN";
@@ -157,20 +161,47 @@ export default function ExternalProjectsPanel() {
   const [previewAttachment, setPreviewAttachment] = useState(null);
   const [sharingProject, setSharingProject] = useState(null);
   const [confirmDeleteProj, setConfirmDeleteProj] = useState(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(null);
+  const [removeBookmarkOnDelete, setRemoveBookmarkOnDelete] = useState(false);
   const [confirmDeleteEntry, setConfirmDeleteEntry] = useState(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importTargetId, setImportTargetId] = useState("");
+  const [vowSortBy, setVowSortBy] = useState("sheet_order"); // sheet_order | newest | balance | name
+  const [guideDismissed, setGuideDismissed] = useState(() => {
+    try {
+      return localStorage.getItem(GUIDE_DISMISSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+
+  function openImportModal(projId = "") {
+    setImportTargetId(projId || activeProjects[0]?.id || "");
+    setImportOpen(true);
+  }
+
+  function dismissGuide() {
+    setGuideDismissed(true);
+    try {
+      localStorage.setItem(GUIDE_DISMISSED_KEY, "1");
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 
   useEffect(() => {
-    if (!confirmDeleteProj && !confirmDeleteEntry) return undefined;
+    if (!confirmDeleteProj && !confirmDeleteEntry && !confirmDeleteGroup) return undefined;
     const onKey = (e) => {
       if (e.key === "Escape" && !deleteBusy) {
         setConfirmDeleteProj(null);
         setConfirmDeleteEntry(null);
+        setConfirmDeleteGroup(null);
       }
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [confirmDeleteProj, confirmDeleteEntry, deleteBusy]);
+  }, [confirmDeleteProj, confirmDeleteEntry, confirmDeleteGroup, deleteBusy]);
 
   const projectRows = useMemo(() => {
     const now = new Date();
@@ -554,16 +585,59 @@ export default function ExternalProjectsPanel() {
     setDeleteBusy(true);
     try {
       const target = confirmDeleteProj;
+      const targetGroupKey = normalizeGroupKey(target.sponsor);
+      const isLastFundInGroup =
+        target.kind === "vow_fund" &&
+        projectRows.filter((p) => p.kind === "vow_fund" && normalizeGroupKey(p.sponsor) === targetGroupKey).length <= 1;
       const { deletedEntries } = await deleteExternalProject(target.id);
       if (selectedProjId === target.id) setSelectedProjId("");
+      if (focusedProjId === target.id) setFocusedProjId("");
+      if (isLastFundInGroup) {
+        if (removeBookmarkOnDelete) {
+          setSavedGroups((prev) => {
+            const next = prev.filter((g) => normalizeGroupKey(g.name) !== targetGroupKey);
+            persistSavedVowGroups(next);
+            return next;
+          });
+          if (activeGroupKey === targetGroupKey) setActiveGroupKey("");
+        }
+        if (groupFilterKey === targetGroupKey) setGroupFilterKey("all");
+      }
       setConfirmDeleteProj(null);
+      setRemoveBookmarkOnDelete(false);
       toast.success(
         deletedEntries > 0
           ? `Removed "${target.name}" and ${deletedEntries} linked entr${deletedEntries === 1 ? "y" : "ies"}`
           : `Removed "${target.name}"`
       );
     } catch (err) {
-      toast.error(err.message || "Could not delete project.");
+      toast.error(err.message || "Could not delete held fund.");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
+
+  async function handleConfirmDeleteGroup() {
+    if (!confirmDeleteGroup || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      const target = confirmDeleteGroup;
+      const { deletedFunds, deletedEntries } = await deleteVowGroup(target.name);
+      setSavedGroups((prev) => {
+        const next = prev.filter((g) => normalizeGroupKey(g.name) !== target.key);
+        persistSavedVowGroups(next);
+        return next;
+      });
+      if (activeGroupKey === target.key) setActiveGroupKey("");
+      if (groupFilterKey === target.key) setGroupFilterKey("all");
+      if (target.funds?.some((f) => f.id === focusedProjId)) setFocusedProjId("");
+      if (target.funds?.some((f) => f.id === selectedProjId)) setSelectedProjId("");
+      setConfirmDeleteGroup(null);
+      toast.success(
+        `Deleted "${target.name}" (${deletedFunds} vow fund${deletedFunds === 1 ? "" : "s"}, ${deletedEntries} entr${deletedEntries === 1 ? "y" : "ies"})`
+      );
+    } catch (err) {
+      toast.error(err.message || "Could not delete group.");
     } finally {
       setDeleteBusy(false);
     }
@@ -574,9 +648,13 @@ export default function ExternalProjectsPanel() {
     setDeleteBusy(true);
     try {
       const { entry } = confirmDeleteEntry;
-      await deleteProjectEntry(entry.id);
+      const { deletedPayments } = await deleteProjectEntry(entry.id);
       setConfirmDeleteEntry(null);
-      toast.success(`Deleted entry "${entry.description}"`);
+      toast.success(
+        deletedPayments > 0
+          ? `Deleted "${entry.description}" and ${deletedPayments} linked payment${deletedPayments === 1 ? "" : "s"}`
+          : `Deleted entry "${entry.description}"`
+      );
     } catch (err) {
       toast.error(err.message || "Could not delete entry.");
     } finally {
@@ -619,6 +697,41 @@ export default function ExternalProjectsPanel() {
         </div>
       </div>
 
+      {!guideDismissed && (
+        <section className="hf-guide" aria-label="How held funds and vows work">
+          <div className="hf-guide__head">
+            <div>
+              <strong>New here? How held funds &amp; vows stay separate</strong>
+              <p className="muted" style={{ margin: "2px 0 0", fontSize: 13 }}>
+                Money you collect or hold for a church, group, or project never mixes into your personal income or balance.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              onClick={dismissGuide}
+              aria-label="Hide guide"
+            >
+              Got it
+            </button>
+          </div>
+          <div className="hf-guide__steps">
+            <div className="hf-guide__step">
+              <span className="hf-guide__num">1</span>
+              <span><b>Create a fund</b> — pick Vow/Pledge Fund for church or group pledges, or Held Fund for escrow.</span>
+            </div>
+            <div className="hf-guide__step">
+              <span className="hf-guide__num">2</span>
+              <span><b>Add or import rows</b> — type entries or upload an Excel/CSV exported from Google Sheets. Order is preserved.</span>
+            </div>
+            <div className="hf-guide__step">
+              <span className="hf-guide__num">3</span>
+              <span><b>Collect &amp; share</b> — record part or full payments, share clean summaries, or delete a fund anytime.</span>
+            </div>
+          </div>
+        </section>
+      )}
+
       <VowGroupsHub
         summary={vowGroupSummary}
         mf={mf}
@@ -627,6 +740,11 @@ export default function ExternalProjectsPanel() {
         onSaveGroup={handleSaveGroupModal}
         onRenameGroup={handleRenameGroup}
         onRemoveSavedGroup={handleRemoveSavedGroup}
+        onDeleteGroup={(group) => setConfirmDeleteGroup(group)}
+        onDeleteFund={(fund) => {
+          setRemoveBookmarkOnDelete(false);
+          setConfirmDeleteProj(fund);
+        }}
         onStartNewFundForGroup={handleStartNewFundForGroup}
         onOpenIndividualFund={handleOpenIndividualFund}
         onStartAddVowForFund={handleStartAddVowForFund}
@@ -858,8 +976,7 @@ export default function ExternalProjectsPanel() {
                           <b>{mf(selectedPledge.balanceMinor)}</b>{" "}
                           <button
                             type="button"
-                            className="link-small"
-                            style={{ background: "none", border: "none", padding: 0, marginLeft: 8 }}
+                            className="link-small btn-link-inline"
                             onClick={() => setAmt(String(selectedPledge.balanceMinor / 100))}
                           >
                             Fill full remaining
@@ -877,8 +994,7 @@ export default function ExternalProjectsPanel() {
                     {activeProj.outstandingReimbursementMinor > 0 && (
                       <button
                         type="button"
-                        className="link-small"
-                        style={{ background: "none", border: "none", padding: 0, marginLeft: 8 }}
+                        className="link-small btn-link-inline"
                         onClick={() => setAmt(String(activeProj.outstandingReimbursementMinor / 100))}
                       >
                         Fill full remaining
@@ -1110,6 +1226,13 @@ export default function ExternalProjectsPanel() {
               )}
             </div>
             <div className="vow-list-filters">
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                onClick={() => openImportModal(focusedProjId || activeProj?.id || "")}
+              >
+                <Icon name="upload" size={14} /> Import Excel / CSV
+              </button>
               <Select
                 value={kindFilter}
                 onChange={(e) => {
@@ -1154,12 +1277,27 @@ export default function ExternalProjectsPanel() {
                 const isVowFund = p.kind === "vow_fund";
                 const isThirdParty = p.kind === "third_party_fund" || isVowFund;
                 const vowQuery = (vowSearch[p.id] || "").trim().toLowerCase();
-                const visibleVows = isVowFund
+                const baseVows = isVowFund
                   ? (p.vowPledges || []).filter((v) =>
                       !vowQuery
                         ? true
                         : v.name.toLowerCase().includes(vowQuery) || (v.phone || "").toLowerCase().includes(vowQuery)
                     )
+                  : [];
+                const visibleVows = isVowFund
+                  ? [...baseVows].sort((a, b) => {
+                      if (vowSortBy === "newest") {
+                        return new Date(b.date) - new Date(a.date);
+                      }
+                      if (vowSortBy === "balance") {
+                        return b.balanceMinor - a.balanceMinor || a.name.localeCompare(b.name);
+                      }
+                      if (vowSortBy === "name") {
+                        return a.name.localeCompare(b.name);
+                      }
+                      // sheet_order (default): projectState already orders by orderIndex asc, then date desc
+                      return 0;
+                    })
                   : [];
                 const collectedPct =
                   isVowFund && p.totalPledgedMinor > 0
@@ -1276,6 +1414,13 @@ export default function ExternalProjectsPanel() {
                       </button>
                       <button
                         type="button"
+                        className="btn btn--secondary btn--small"
+                        onClick={() => openImportModal(p.id)}
+                      >
+                        <Icon name="upload" size={14} /> Import Sheet
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn--primary btn--small"
                         onClick={() => setSharingProject(p)}
                       >
@@ -1302,10 +1447,14 @@ export default function ExternalProjectsPanel() {
                       <button
                         type="button"
                         className="btn btn--ghost btn--small btn--danger"
-                        onClick={() => setConfirmDeleteProj(p)}
-                        aria-label={`Delete ${p.name}`}
+                        onClick={() => {
+                          setRemoveBookmarkOnDelete(false);
+                          setConfirmDeleteProj(p);
+                        }}
+                        aria-label={`Delete entire ${isVowFund ? "vow fund" : isThirdParty ? "held fund" : "project"} ${p.name}`}
                       >
-                        <Icon name="trash" size={13} /> Delete
+                        <Icon name="trash" size={13} />{" "}
+                        {isVowFund ? "Delete vow fund" : isThirdParty ? "Delete held fund" : "Delete project"}
                       </button>
                     </div>
 
@@ -1313,18 +1462,30 @@ export default function ExternalProjectsPanel() {
                       <div className="vow-roster">
                         <div className="vow-roster__head">
                           <span>People &amp; vows ({p.vowPledges.length})</span>
-                          {p.vowPledges.length > 3 && (
-                            <input
-                              type="search"
-                              className="vow-roster__search"
-                              value={vowSearch[p.id] || ""}
-                              onChange={(e) => setVowSearch((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                              placeholder="Search name or phone…"
-                              aria-label={`Search vows in ${p.name}`}
-                            />
-                          )}
+                          <div className="vow-roster__controls">
+                            <Select
+                              value={vowSortBy}
+                              onChange={(e) => setVowSortBy(e.target.value)}
+                              aria-label="Sort vow list"
+                            >
+                              <option value="sheet_order">Sheet / recorded order</option>
+                              <option value="newest">Newest first</option>
+                              <option value="balance">Highest balance</option>
+                              <option value="name">Name A–Z</option>
+                            </Select>
+                            {p.vowPledges.length > 3 && (
+                              <input
+                                type="search"
+                                className="vow-roster__search"
+                                value={vowSearch[p.id] || ""}
+                                onChange={(e) => setVowSearch((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                                placeholder="Search name or phone…"
+                                aria-label={`Search vows in ${p.name}`}
+                              />
+                            )}
+                          </div>
                         </div>
-                        {visibleVows.map((v) => {
+                        {visibleVows.map((v, idx) => {
                           const avatarTone =
                             v.status === "paid"
                               ? "income"
@@ -1333,6 +1494,12 @@ export default function ExternalProjectsPanel() {
                                 : v.status === "partial"
                                   ? "savings"
                                   : "held";
+                          const orderBadge =
+                            Number.isInteger(v.orderIndex) && v.orderIndex > 0
+                              ? `#${v.orderIndex}`
+                              : vowSortBy === "sheet_order" && !vowQuery
+                                ? `#${idx + 1}`
+                                : null;
                           return (
                             <div key={v.id} className={`vow-row vow-row--${v.status}`}>
                               <span className={`tx-avatar tx-avatar--sm tx-avatar--${avatarTone}`} aria-hidden="true">
@@ -1340,6 +1507,9 @@ export default function ExternalProjectsPanel() {
                               </span>
                               <div className="vow-row__main">
                                 <div className="vow-row__top">
+                                  {orderBadge && (
+                                    <span className="vow-order-num tabular-nums">{orderBadge}</span>
+                                  )}
                                   <strong>{v.name}</strong>
                                   <span className={`vow-status vow-status--${v.status}`}>
                                     {VOW_STATUS_LABEL[v.status] || v.status}
@@ -1545,6 +1715,19 @@ export default function ExternalProjectsPanel() {
                   </span>
                 </div>
               )}
+              {isVowFund &&
+                projectRows.filter(
+                  (p) => p.kind === "vow_fund" && normalizeGroupKey(p.sponsor) === normalizeGroupKey(confirmDeleteProj.sponsor)
+                ).length <= 1 && (
+                  <label className="checkbox-inline" style={{ flexDirection: "row", marginTop: 2 }}>
+                    <input
+                      type="checkbox"
+                      checked={removeBookmarkOnDelete}
+                      onChange={(e) => setRemoveBookmarkOnDelete(e.target.checked)}
+                    />
+                    <span>Also remove saved group &ldquo;{confirmDeleteProj.sponsor}&rdquo; from list</span>
+                  </label>
+                )}
               <div className="modal-card__foot">
                 <button
                   type="button"
@@ -1561,48 +1744,58 @@ export default function ExternalProjectsPanel() {
                   onClick={handleConfirmDeleteProject}
                 >
                   <Icon name="trash" size={14} />
-                  {deleteBusy ? "Deleting..." : "Delete permanently"}
+                  {deleteBusy ? "Deleting..." : `Delete ${kindNoun}`}
                 </button>
               </div>
             </div>
           </div>
         );
       })()}
-      {confirmDeleteEntry && (
+      {confirmDeleteGroup && (
         <div
           className="modal-backdrop modal-backdrop--sheet-mobile"
           role="dialog"
           aria-modal="true"
-          aria-label="Delete project entry"
-          onClick={() => !deleteBusy && setConfirmDeleteEntry(null)}
+          aria-label={`Delete group ${confirmDeleteGroup.name}`}
+          onClick={() => !deleteBusy && setConfirmDeleteGroup(null)}
         >
           <div className="modal-card modal-card--compact" onClick={(e) => e.stopPropagation()}>
             <div className="modal-card__head">
               <div>
-                <p className="eyebrow">{confirmDeleteEntry.project.name}</p>
-                <h2 style={{ margin: 0 }}>Delete this entry?</h2>
+                <p className="eyebrow">Delete entire church / group</p>
+                <h2 style={{ margin: 0 }}>Delete &ldquo;{confirmDeleteGroup.name}&rdquo;?</h2>
               </div>
               <button
                 type="button"
                 className="btn btn--ghost btn--small"
-                aria-label="Close entry delete confirmation"
+                aria-label="Close delete group confirmation"
                 disabled={deleteBusy}
-                onClick={() => setConfirmDeleteEntry(null)}
+                onClick={() => setConfirmDeleteGroup(null)}
               >
                 <Icon name="x" size={16} />
               </button>
             </div>
             <p className="modal-card__lead">
-              <b>{ENTRY_KIND_LABEL[confirmDeleteEntry.entry.entryKind] || confirmDeleteEntry.entry.entryKind}</b>{" "}
-              · {confirmDeleteEntry.entry.description} ({mf(confirmDeleteEntry.entry.amountMinor)}).
-              Removing it recalculates the project balance across all synced devices.
+              This will permanently remove all{" "}
+              <b>
+                {confirmDeleteGroup.fundCount} vow fund{confirmDeleteGroup.fundCount === 1 ? "" : "s"}
+              </b>{" "}
+              under <b>{confirmDeleteGroup.name}</b> along with every recorded pledge and payment from your records and synced devices.
             </p>
+            {confirmDeleteGroup.heldBalanceMinor > 0 && (
+              <div className="delete-warning-box" role="note">
+                <Icon name="alert" size={16} />
+                <span>
+                  This group still shows a combined held balance of {mf(confirmDeleteGroup.heldBalanceMinor)}. Confirm only if all collected funds have been cleared.
+                </span>
+              </div>
+            )}
             <div className="modal-card__foot">
               <button
                 type="button"
                 className="btn btn--ghost"
                 disabled={deleteBusy}
-                onClick={() => setConfirmDeleteEntry(null)}
+                onClick={() => setConfirmDeleteGroup(null)}
               >
                 Cancel
               </button>
@@ -1610,15 +1803,93 @@ export default function ExternalProjectsPanel() {
                 type="button"
                 className="btn btn--danger-solid"
                 disabled={deleteBusy}
-                onClick={handleConfirmDeleteEntry}
+                onClick={handleConfirmDeleteGroup}
               >
                 <Icon name="trash" size={14} />
-                {deleteBusy ? "Deleting..." : "Delete entry"}
+                {deleteBusy ? "Deleting..." : "Delete group & funds"}
               </button>
             </div>
           </div>
         </div>
       )}
+      {confirmDeleteEntry && (() => {
+        const linkedPaymentsCount =
+          confirmDeleteEntry.entry.entryKind === "vow_pledged"
+            ? (confirmDeleteEntry.project.entries || []).filter(
+                (x) =>
+                  x.entryKind === "vow_payment" &&
+                  parseVowNote(x.notes).pledgeId === confirmDeleteEntry.entry.id
+              ).length
+            : 0;
+        return (
+          <div
+            className="modal-backdrop modal-backdrop--sheet-mobile"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete project entry"
+            onClick={() => !deleteBusy && setConfirmDeleteEntry(null)}
+          >
+            <div className="modal-card modal-card--compact" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-card__head">
+                <div>
+                  <p className="eyebrow">{confirmDeleteEntry.project.name}</p>
+                  <h2 style={{ margin: 0 }}>Delete this entry?</h2>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--small"
+                  aria-label="Close entry delete confirmation"
+                  disabled={deleteBusy}
+                  onClick={() => setConfirmDeleteEntry(null)}
+                >
+                  <Icon name="x" size={16} />
+                </button>
+              </div>
+              <p className="modal-card__lead">
+                <b>{ENTRY_KIND_LABEL[confirmDeleteEntry.entry.entryKind] || confirmDeleteEntry.entry.entryKind}</b>{" "}
+                · {confirmDeleteEntry.entry.description} ({mf(confirmDeleteEntry.entry.amountMinor)}).
+                Removing it recalculates the fund balance across all synced devices.
+              </p>
+              {linkedPaymentsCount > 0 && (
+                <div className="delete-warning-box" role="note">
+                  <Icon name="alert" size={16} />
+                  <span>
+                    Deleting this vow will also remove {linkedPaymentsCount} linked payment{linkedPaymentsCount === 1 ? "" : "s"} recorded against it.
+                  </span>
+                </div>
+              )}
+              <div className="modal-card__foot">
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={deleteBusy}
+                  onClick={() => setConfirmDeleteEntry(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--danger-solid"
+                  disabled={deleteBusy}
+                  onClick={handleConfirmDeleteEntry}
+                >
+                  <Icon name="trash" size={14} />
+                  {deleteBusy ? "Deleting..." : "Delete entry"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      <HeldFundImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        projects={externalProjects}
+        defaultProjectId={importTargetId}
+        existingEntries={projectEntries}
+        currency={cur}
+        onImportBatch={importHeldFundBatch}
+      />
     </div>
   );
 }

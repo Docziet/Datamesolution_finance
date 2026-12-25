@@ -376,9 +376,17 @@ export function projectState(project, entries, now = new Date()) {
     }
   }
   const vowPledges = vowPledgedEntries
-    .slice()
-    .sort((a, b) => new Date(b.date) - new Date(a.date) || String(a.id).localeCompare(b.id))
-    .map((p) => {
+    .map((p) => ({ p, meta: parseVowNote(p.notes) }))
+    .sort((a, b) => {
+      const hasA = Number.isInteger(a.meta.orderIndex);
+      const hasB = Number.isInteger(b.meta.orderIndex);
+      if (hasA && hasB && a.meta.orderIndex !== b.meta.orderIndex) {
+        return a.meta.orderIndex - b.meta.orderIndex;
+      }
+      if (hasA !== hasB) return hasA ? -1 : 1;
+      return new Date(b.p.date) - new Date(a.p.date) || String(a.p.id).localeCompare(b.p.id);
+    })
+    .map(({ p, meta }) => {
       const linked = [...(paymentsByPledgeId.get(p.id) || [])];
       // Legacy/unlinked fallback by case-insensitive exact name
       const normName = String(p.description || "").trim().toLowerCase();
@@ -397,12 +405,12 @@ export function projectState(project, entries, now = new Date()) {
       if (balanceMinor === 0 && p.amountMinor > 0) vowStatus = "paid";
       else if (isOverdue) vowStatus = "overdue";
       else if (paidMinor > 0) vowStatus = "partial";
-      const meta = parseVowNote(p.notes);
       return {
         id: p.id,
         name: p.description,
         phone: meta.phone || "",
         note: meta.text || "",
+        orderIndex: meta.orderIndex,
         pledgedMinor: p.amountMinor,
         paidMinor,
         balanceMinor,
@@ -469,15 +477,23 @@ export function projectState(project, entries, now = new Date()) {
 
 const VOW_TAG_RE = /\[vow:([^\]]+)\]\s*/gi;
 const PHONE_TAG_RE = /\[phone:([^\]]+)\]\s*/gi;
+const ORD_TAG_RE = /\[ord:(\d+)\]\s*/gi;
 
 export function isThirdPartyKind(kind) {
   return kind === "third_party_fund" || kind === "vow_fund";
 }
 
-export function encodeVowPledgeNote({ phone = "", note = "" } = {}) {
+export function encodeVowPledgeNote({ phone = "", note = "", orderIndex = null } = {}) {
   const parts = [];
-  const p = String(phone || "").trim();
-  const n = String(note || "").trim();
+  const parsedExisting = parseVowNote(note);
+  const ord = Number.isInteger(orderIndex) && orderIndex >= 0
+    ? orderIndex
+    : parsedExisting.orderIndex;
+  const p = String(phone || parsedExisting.phone || "").trim();
+  const n = String(parsedExisting.text || "").trim();
+  if (Number.isInteger(ord) && ord >= 0) {
+    parts.push(`[ord:${String(ord).padStart(4, "0")}]`);
+  }
   if (p) parts.push(`[phone:${p}]`);
   if (n) parts.push(n);
   return parts.join(" ").trim() || null;
@@ -493,7 +509,15 @@ export function parseVowNote(rawNote) {
   const src = String(rawNote || "");
   let pledgeId = null;
   let phone = null;
+  let orderIndex = null;
   const text = src
+    .replace(ORD_TAG_RE, (_, ord) => {
+      if (orderIndex === null) {
+        const parsed = Number.parseInt(ord, 10);
+        if (Number.isInteger(parsed) && parsed >= 0) orderIndex = parsed;
+      }
+      return "";
+    })
     .replace(VOW_TAG_RE, (_, id) => {
       if (!pledgeId) pledgeId = id.trim();
       return "";
@@ -503,7 +527,7 @@ export function parseVowNote(rawNote) {
       return "";
     })
     .trim();
-  return { pledgeId, phone, text };
+  return { pledgeId, phone, orderIndex, text };
 }
 
 export function buildExternalProject(input) {
@@ -606,7 +630,11 @@ export function buildProjectEntry(input, { projects, entries, now = new Date() }
   } else if (input.entryKind === "vow_pledged") {
     expectedReimbursementMinor = null;
     status = "pledge_unpaid";
-    notes = encodeVowPledgeNote({ phone: input.phone, note: input.notes });
+    notes = encodeVowPledgeNote({
+      phone: input.phone,
+      note: input.notes,
+      orderIndex: Number.isInteger(input.orderIndex) ? input.orderIndex : null,
+    });
   } else if (input.entryKind === "vow_payment") {
     expectedReimbursementMinor = null;
     const pledgeId = input.pledgeId || parseVowNote(input.notes).pledgeId;
@@ -1057,4 +1085,52 @@ export function buildVowGroupSummaries(projectRows = [], savedGroups = []) {
     },
   };
 }
+
+/**
+ * Returns every live project_entry ID belonging to a given held fund / vow / project.
+ * Used for complete deletion so no orphaned entries remain in IndexedDB or cloud sync.
+ */
+export function collectProjectCascadeIds(projectId, entries = []) {
+  if (!projectId) return [];
+  const ids = new Set();
+  for (const e of entries || []) {
+    if (!e || e.deleted) continue;
+    if (e.projectId === projectId) ids.add(e.id);
+  }
+  return [...ids];
+}
+
+/**
+ * Returns an entry ID plus any linked reversals and, for a vow_pledged entry,
+ * any vow_payment entries tagged with [vow:<entryId>] (and their reversals).
+ */
+export function collectCascadeProjectEntryIds(entryId, entries = []) {
+  const active = (entries || []).filter((e) => e && !e.deleted);
+  const target = active.find((e) => e.id === entryId);
+  if (!target) return { allIds: [], linkedPaymentIds: [], linkedReversalIds: [] };
+
+  const linkedPaymentIds = new Set();
+  if (target.entryKind === "vow_pledged") {
+    for (const e of active) {
+      if (e.id === entryId || e.projectId !== target.projectId || e.entryKind !== "vow_payment") continue;
+      const { pledgeId } = parseVowNote(e.notes);
+      if (pledgeId === entryId) linkedPaymentIds.add(e.id);
+    }
+  }
+
+  const primaryIds = new Set([entryId, ...linkedPaymentIds]);
+  const linkedReversalIds = new Set();
+  for (const e of active) {
+    if (e.reversalOf && primaryIds.has(e.reversalOf) && !primaryIds.has(e.id)) {
+      linkedReversalIds.add(e.id);
+    }
+  }
+
+  return {
+    allIds: [...primaryIds, ...linkedReversalIds],
+    linkedPaymentIds: [...linkedPaymentIds],
+    linkedReversalIds: [...linkedReversalIds],
+  };
+}
+
 

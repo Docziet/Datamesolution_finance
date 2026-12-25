@@ -43,6 +43,7 @@ export default function Nav() {
     }
   });
   const [openSheetRouteKey, setOpenSheetRouteKey] = useState(null); // null | "more:<route>" | "biz:<route>"
+  const [logoutWarnCount, setLogoutWarnCount] = useState(0);
 
   const moreOpen = openSheetRouteKey === `more:${routeKey}`;
   const bizSheetOpen = openSheetRouteKey === `biz:${routeKey}`;
@@ -60,13 +61,16 @@ export default function Nav() {
   }, [collapsed]);
 
   useEffect(() => {
-    if (!moreOpen && !bizSheetOpen) return undefined;
+    if (!moreOpen && !bizSheetOpen && !logoutWarnCount) return undefined;
     const onKey = (e) => {
-      if (e.key === "Escape") setOpenSheetRouteKey(null);
+      if (e.key === "Escape") {
+        setOpenSheetRouteKey(null);
+        setLogoutWarnCount(0);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [moreOpen, bizSheetOpen]);
+  }, [moreOpen, bizSheetOpen, logoutWarnCount]);
 
   if (!user) return null;
 
@@ -85,14 +89,28 @@ export default function Nav() {
     setOpenSheetRouteKey(null);
     await syncNow();
     const pending = await countDirty();
-    if (
-      pending > 0 &&
-      !window.confirm(
-        `${pending} change(s) haven't synced yet and will be lost if you log out now. Log out anyway?`
-      )
-    ) {
+    if (pending > 0) {
+      setLogoutWarnCount(pending);
       return;
     }
+    await logout();
+    navigate("/");
+  }
+
+  async function confirmForceLogout() {
+    setLogoutWarnCount(0);
+    await logout();
+    navigate("/");
+  }
+
+  async function retrySyncBeforeLogout() {
+    await syncNow();
+    const pending = await countDirty();
+    if (pending > 0) {
+      setLogoutWarnCount(pending);
+      return;
+    }
+    setLogoutWarnCount(0);
     await logout();
     navigate("/");
   }
@@ -520,6 +538,50 @@ export default function Nav() {
               )}
               <button type="button" className="btn btn--ghost btn--danger" onClick={handleLogout}>
                 Log out
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {logoutWarnCount > 0 && (
+        <div
+          className="modal-backdrop modal-backdrop--sheet-mobile"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Unsynced changes warning"
+          onClick={() => setLogoutWarnCount(0)}
+        >
+          <div className="modal-card modal-card--compact" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card__head">
+              <div>
+                <p className="eyebrow">Sync check</p>
+                <h2 style={{ margin: 0 }}>Unsynced changes pending</h2>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                aria-label="Close unsynced warning"
+                onClick={() => setLogoutWarnCount(0)}
+              >
+                <Icon name="x" size={16} />
+              </button>
+            </div>
+            <div className="delete-warning-box" role="note">
+              <Icon name="alert" size={16} />
+              <span>
+                {logoutWarnCount} change{logoutWarnCount === 1 ? "" : "s"} haven&rsquo;t synced to the cloud yet and will be lost if you log out now.
+              </span>
+            </div>
+            <div className="modal-card__foot">
+              <button type="button" className="btn btn--ghost" onClick={() => setLogoutWarnCount(0)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn--secondary" onClick={retrySyncBeforeLogout}>
+                Retry Sync
+              </button>
+              <button type="button" className="btn btn--danger-solid" onClick={confirmForceLogout}>
+                Log out anyway
               </button>
             </div>
           </div>

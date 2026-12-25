@@ -8,6 +8,8 @@ import {
   buildPersonalRepaymentReversal,
   buildProjectEntry,
   buildProjectEntryReversal,
+  collectCascadeProjectEntryIds,
+  collectProjectCascadeIds,
   personalLedgerSummary,
   personalObligationState,
   projectState,
@@ -429,4 +431,87 @@ test("calculateFinancialPosition audit: borrowing, lending, savings earmarks, pr
   assert.equal(finalPos.liabilities.totalLiabilitiesMinor, 3_500_000);
   assert.equal(finalPos.netWorthMinor, 9_500_000);
   assert.equal(finalPos.reconciliationCheckMinor, 0);
+});
+
+test("collectProjectCascadeIds and collectCascadeProjectEntryIds handle held funds, vows, linked payments, and reversals cleanly", () => {
+  const entries = [
+    { id: "p-1", projectId: "fund-a", entryKind: "vow_pledged", notes: "", deleted: 0 },
+    { id: "pay-1", projectId: "fund-a", entryKind: "vow_payment", notes: "[vow:p-1] Part payment", deleted: 0 },
+    { id: "rev-1", projectId: "fund-a", entryKind: "vow_payment", reversalOf: "pay-1", notes: "Reversal", deleted: 0 },
+    { id: "p-2", projectId: "fund-a", entryKind: "vow_pledged", notes: "", deleted: 0 },
+    { id: "pay-2", projectId: "fund-a", entryKind: "vow_payment", notes: "[vow:p-2] Full", deleted: 0 },
+    { id: "dead-1", projectId: "fund-a", entryKind: "vow_payment", notes: "[vow:p-1] Old", deleted: 1 },
+    { id: "other-1", projectId: "fund-b", entryKind: "fund_held", notes: "", deleted: 0 },
+  ];
+
+  // Deleting entire held fund captures every live child entry across that fund only
+  const fundIds = collectProjectCascadeIds("fund-a", entries);
+  assert.deepEqual(fundIds.sort(), ["p-1", "p-2", "pay-1", "pay-2", "rev-1"]);
+
+  // Deleting vow pledge p-1 cascades to linked payment pay-1 and its reversal rev-1, leaving p-2/pay-2/fund-b untouched
+  const pledgeCascade = collectCascadeProjectEntryIds("p-1", entries);
+  assert.deepEqual(pledgeCascade.linkedPaymentIds, ["pay-1"]);
+  assert.deepEqual(pledgeCascade.linkedReversalIds, ["rev-1"]);
+  assert.deepEqual(pledgeCascade.allIds.sort(), ["p-1", "pay-1", "rev-1"]);
+
+  // Deleting a single payment only removes that payment and its reversal, keeping the vow pledge
+  const payCascade = collectCascadeProjectEntryIds("pay-1", entries);
+  assert.deepEqual(payCascade.linkedPaymentIds, []);
+  assert.deepEqual(payCascade.allIds.sort(), ["pay-1", "rev-1"]);
+});
+
+test("projectState preserves exact [ord:XXXX] spreadsheet row order across tied dates while stripping internal tags", async () => {
+  const { encodeVowPledgeNote, parseVowNote } = await import("./ledger.js");
+  const fund = buildExternalProject({
+    id: "vow-ord-fund",
+    name: "Building Vows",
+    sponsor: "Grace Parish",
+    kind: "vow_fund",
+  }).records[0].record;
+
+  const encoded = encodeVowPledgeNote({ phone: "08031234567", note: "Harvest Sunday", orderIndex: 2 });
+  assert.equal(encoded, "[ord:0002] [phone:08031234567] Harvest Sunday");
+  const parsed = parseVowNote(encoded);
+  assert.equal(parsed.orderIndex, 2);
+  assert.equal(parsed.phone, "08031234567");
+  assert.equal(parsed.text, "Harvest Sunday");
+
+  const sameDate = "2026-03-01T08:00:00.000Z";
+  const entries = [
+    buildProjectEntry({
+      id: "zzz-first",
+      projectId: fund.id,
+      entryKind: "vow_pledged",
+      description: "First Person",
+      amountMinor: 5000000,
+      date: sameDate,
+      orderIndex: 1,
+      notes: "Row one",
+    }, { projects: [fund], entries: [] }).records[0].record,
+    buildProjectEntry({
+      id: "aaa-second",
+      projectId: fund.id,
+      entryKind: "vow_pledged",
+      description: "Second Person",
+      amountMinor: 3000000,
+      date: sameDate,
+      orderIndex: 2,
+      notes: "Row two",
+    }, { projects: [fund], entries: [] }).records[0].record,
+    buildProjectEntry({
+      id: "mmm-third",
+      projectId: fund.id,
+      entryKind: "vow_pledged",
+      description: "Third Person",
+      amountMinor: 2000000,
+      date: sameDate,
+      orderIndex: 3,
+      notes: "Row three",
+    }, { projects: [fund], entries: [] }).records[0].record,
+  ];
+
+  const st = projectState(fund, entries);
+  assert.deepEqual(st.vowPledges.map((v) => v.name), ["First Person", "Second Person", "Third Person"]);
+  assert.deepEqual(st.vowPledges.map((v) => v.orderIndex), [1, 2, 3]);
+  assert.deepEqual(st.vowPledges.map((v) => v.note), ["Row one", "Row two", "Row three"]);
 });

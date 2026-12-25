@@ -1760,7 +1760,7 @@ export default function Business() {
                       <label>Phone (optional)<input value={bPhone} onChange={(e) => setBPhone(e.target.value)} placeholder="080..." /></label>
                       <label>Email (optional)<input type="email" value={bEmail} onChange={(e) => setBEmail(e.target.value)} /></label>
                     </div>
-                    <div className="tx-form__row" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
+                    <div className="tx-form__row tx-form__row--3">
                       <label>Principal<input type="number" step="0.01" min="0.01" value={bPrincipal} onChange={(e) => setBPrincipal(e.target.value)} required /></label>
                       <label>Interest<input type="number" step="0.01" min="0" value={bInterest} onChange={(e) => setBInterest(e.target.value)} /></label>
                       <label>Fee<input type="number" step="0.01" min="0" value={bFee} onChange={(e) => setBFee(e.target.value)} /></label>

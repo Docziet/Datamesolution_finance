@@ -232,6 +232,15 @@ export default function Transactions() {
         <div>
           <p className="eyebrow">First-Class Financial Ledger</p>
           <h1>Ledger</h1>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+            {tab === "ledger"
+              ? "Your own personal income, expenses, savings, and transfers."
+              : tab === "obligations"
+                ? "Money you borrowed or lent out — with part repayments and due dates."
+                : tab === "projects"
+                  ? "Church vows, held funds, and reimbursable projects kept separate from your own cash."
+                  : "Complete record history and balance checks for your account."}
+          </p>
         </div>
         {tab === "ledger" && (
           <SectionHubPopup
